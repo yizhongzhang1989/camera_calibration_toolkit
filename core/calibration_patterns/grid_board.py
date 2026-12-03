@@ -400,8 +400,6 @@ class GridBoard(CalibrationPattern):
             try:
                 if hasattr(self.grid_board, 'getObjPoints'):
                     all_objp = self.grid_board.getObjPoints()
-                    if isinstance(all_objp, tuple):
-                        all_objp = all_objp[0]
                     all_objp = np.array(all_objp, dtype=np.float32)
                 elif hasattr(self.grid_board, 'objPoints'):
                     all_objp = self.grid_board.objPoints
@@ -411,6 +409,12 @@ class GridBoard(CalibrationPattern):
             except AttributeError:
                 all_objp = self._generate_manual_object_points()
         
+        # OpenCV returns one (4, 3) array per marker, commonly as a tuple.
+        # Flatten the complete collection before indexing individual corners.
+        # A tuple is not a (points, metadata) return value: selecting [0]
+        # silently drops every marker except the first.
+        all_objp = np.asarray(all_objp, dtype=np.float32).reshape(-1, 3)
+
         # For Grid board, we need to return only the object points corresponding to detected markers
         if point_ids is not None and len(point_ids) > 0:
             # Each ArUco marker has 4 corners, so we need to map marker IDs to corner indices
