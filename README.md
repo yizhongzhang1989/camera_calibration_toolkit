@@ -16,7 +16,7 @@ In addition, a web based GUI is provided for easy operation. (Under development)
 ```bash
 pip install -r requirements.txt
 
-python ./test_runner --all      # If all tests passed, you have successfully setup the repo. Calibration results will write to data/results
+python ./test_runner.py --all      # If all tests passed, you have successfully setup the repo. Calibration results will write to data/results
 
 python ./web/app.py     # start the web server if needed, default port 5000
 ```

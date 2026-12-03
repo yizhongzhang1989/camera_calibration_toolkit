@@ -85,7 +85,7 @@ class EyeInHandCalibrator(HandEyeBaseCalibrator):
         tvecs_array = target2cam_ts.reshape(-1, 3, 1)
 
         cam2end_R, cam2end_t = cv2.calibrateHandEye(
-            end2base_Rs, end2base_ts, rvecs_array, tvecs_array, method
+            end2base_Rs, end2base_ts, rvecs_array, tvecs_array, method=method
         )
 
         cam2end_4x4 = np.eye(4)

@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from typing import Tuple, Optional, Dict, Any
 from .base import CalibrationPattern
+from ..drawing import DrawingStyle
 
 
 class CharucoBoard(CalibrationPattern):
@@ -583,15 +584,16 @@ class CharucoBoard(CalibrationPattern):
         if corners is not None and len(corners) > 0:
             # Make a copy of the image to avoid modifying the original
             result_image = image.copy()
+            style = DrawingStyle(result_image)
             
             # Use OpenCV's built-in ChArUco corner drawing function
             if point_ids is not None:
-                cv2.aruco.drawDetectedCornersCharuco(result_image, corners, point_ids, (0, 0, 255))
+                style.charuco(result_image, corners, point_ids)
             else:
                 # If no point_ids available, just draw red circles
                 for corner in corners:
                     x, y = corner.ravel().astype(int)
-                    cv2.circle(result_image, (x, y), 5, (0, 0, 255), -1)
+                    style.circle(result_image, (x, y), 5, (0, 0, 255), -1)
             
             # Draw single pixel markers for precise localization in blue
             for corner in corners:

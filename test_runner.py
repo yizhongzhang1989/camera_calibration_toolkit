@@ -67,11 +67,10 @@ def validate_examples():
             else:
                 print(f"FAIL - {example_path.name} - FAILED")
                 print(f"   Return code: {result.returncode}")
+                if result.stdout:
+                    print(result.stdout.strip())
                 if result.stderr:
-                    # Show first few lines of error
-                    error_lines = result.stderr.strip().split('\n')[:3]
-                    for line in error_lines:
-                        print(f"   Error: {line}")
+                    print(result.stderr.strip())
                         
         except subprocess.TimeoutExpired:
             print(f"TIMEOUT - {example_path.name} - TIMEOUT (5 minutes)")
@@ -224,9 +223,9 @@ def run_unit_tests():
         print(f"\nRunning {test_file}...")
         
         try:
-            # Run the test file
+            # Use pytest for both unittest classes and fixture-based tests.
             result = subprocess.run(
-                [sys.executable, test_file], 
+                [sys.executable, "-m", "pytest", "-q", test_file],
                 capture_output=True, 
                 text=True, 
                 timeout=300,  # 5 minute timeout
@@ -242,16 +241,15 @@ def run_unit_tests():
                 # Show test summary if available
                 output_lines = result.stdout.strip().split('\n')
                 for line in output_lines[-3:]:  # Show last few lines (usually contains summary)
-                    if 'OK' in line or 'PASSED' in line or 'FAILED' in line or 'ERROR' in line:
+                    if any(status in line.lower() for status in ('ok', 'passed', 'failed', 'error', 'skipped')):
                         print(f"   {line}")
             else:
                 print(f"FAIL - {test_file} - FAILED")
                 print(f"   Return code: {result.returncode}")
+                if result.stdout:
+                    print(result.stdout.strip())
                 if result.stderr:
-                    # Show first few lines of error
-                    error_lines = result.stderr.strip().split('\n')[:3]
-                    for line in error_lines:
-                        print(f"   Error: {line}")
+                    print(result.stderr.strip())
                         
         except subprocess.TimeoutExpired:
             print(f"TIMEOUT - {test_file} - TIMEOUT (5 minutes)")
@@ -264,6 +262,8 @@ def run_unit_tests():
 
 def main():
     """Main test runner."""
+    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
     parser = argparse.ArgumentParser(description="Camera Calibration Toolkit - Test Runner")
     parser.add_argument("--examples", action="store_true", help="Validate example scripts")
     parser.add_argument("--check", action="store_true", help="Check environment")

@@ -32,12 +32,13 @@ import json
 import numpy as np
 import cv2
 from typing import List
+from unittest.mock import patch
 
 # Add project root to path
 sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))))
 
 from core.intrinsic_calibration import IntrinsicCalibrator
-from core.calibration_patterns import load_pattern_from_json
+from core.calibration_patterns import StandardChessboard, load_pattern_from_json
 
 
 class TestIntrinsicCalibrationDistortionModels(unittest.TestCase):
@@ -324,6 +325,33 @@ class TestIntrinsicCalibrationDistortionModels(unittest.TestCase):
         # All RMS errors should be reasonable
         for model_name, data in results.items():
             self.assertLess(data['rms_error'], 0.5, f"{model_name} has unreasonable RMS error")
+
+
+class TestIntrinsicCalibrationPointLayouts(unittest.TestCase):
+    def test_detector_layouts_preserve_pixel_rms(self):
+        pattern = StandardChessboard(2, 2, 0.02)
+        camera_matrix = np.array([[600., 0., 320.], [0., 600., 240.], [0., 0., 1.]])
+        rvec, tvec = np.zeros(3), np.array([0., 0., 1.])
+        projected, _ = cv2.projectPoints(
+            pattern.generate_object_points(), rvec, tvec, camera_matrix, np.zeros(5)
+        )
+        observed = projected + np.array([3., 4.], dtype=np.float32)
+        calibration = (5.0, camera_matrix, np.zeros(5), [rvec] * 3, [tvec] * 3)
+
+        for shape in ((-1, 2), (-1, 1, 2)):
+            with self.subTest(shape=shape):
+                model = IntrinsicCalibrator(
+                    images=[np.zeros((480, 640, 3), np.uint8) for _ in range(3)],
+                    calibration_pattern=pattern
+                )
+                with patch.object(
+                    pattern, "detect_corners",
+                    return_value=(True, observed.reshape(shape), None)
+                ):
+                    with patch("cv2.calibrateCamera", return_value=calibration):
+                        result = model.calibrate()
+                self.assertIsNotNone(result)
+                np.testing.assert_allclose(model.per_image_errors, [5.0] * 3)
 
 
 class TestIntrinsicCalibrationPatternDetectionFailures(unittest.TestCase):
@@ -946,6 +974,7 @@ def run_tests():
     # List of all test classes - add new test classes here
     test_classes = [
         TestIntrinsicCalibrationDistortionModels,
+        TestIntrinsicCalibrationPointLayouts,
         TestIntrinsicCalibrationPatternDetectionFailures,
         TestIntrinsicCalibrationPatternTypes,
     ]
