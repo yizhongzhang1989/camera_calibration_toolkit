@@ -21,6 +21,11 @@ python ./test_runner.py --all      # If all tests passed, you have successfully 
 python ./web/app.py     # start the web server if needed, default port 5000
 ```
 
+Run validation from the repository root. The test runner executes both pytest and
+unittest suites and prints complete UTF-8 failure diagnostics on all platforms.
+CI uses Ubuntu 22.04 for Python 3.8/3.9, which are unavailable on newer Ubuntu
+runner images.
+
 ### 1. Intrinsic Camera Calibration
 
 Calibrate camera's internal parameters (focal length, principal point, distortion). The following script assume you use a standard 11x8 chessboard and captured a set of images. More examples can be found in `examples\intrinsic_calibration_example.py`

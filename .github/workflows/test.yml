@@ -12,16 +12,19 @@ on:
 jobs:
   test:
     runs-on: ${{ matrix.os }}
+    env:
+      PYTHONUTF8: "1"
+      PYTHONIOENCODING: utf-8
     
     strategy:
       fail-fast: false  # Continue running other jobs even if one fails
       matrix:
         include:
           # Ubuntu testing - comprehensive Python versions (x86_64)
-          - os: ubuntu-latest
+          - os: ubuntu-22.04
             python-version: "3.8"
             arch: "x64"
-          - os: ubuntu-latest  
+          - os: ubuntu-22.04
             python-version: "3.9"
             arch: "x64"
           - os: ubuntu-latest
@@ -80,7 +83,7 @@ jobs:
             python -m pip install --upgrade pip
             grep -v "^#" requirements.txt | grep -v "^$" | grep -v "opencv-contrib-python>=" > requirements_ci.txt
             pip install -r requirements_ci.txt
-            pip install opencv-contrib-python-headless>=4.8.0
+            pip install "opencv-contrib-python-headless>=4.8.0"
             echo "=== Verification ==="
             python --version
             python -c "import platform; print(f\"Architecture: {platform.machine()}\")"
@@ -106,7 +109,7 @@ jobs:
             f.write('\n'.join(filtered_lines))
         "
         pip install -r requirements_ci.txt
-        pip install opencv-contrib-python-headless>=4.8.0
+        pip install "opencv-contrib-python-headless>=4.8.0"
     
     - name: Verify installation
       if: matrix.arch != 'aarch64'
@@ -117,7 +120,7 @@ jobs:
         python -c "import cv2; print(f'OpenCV: {cv2.__version__}')" 
         python -c "import scipy; print(f'SciPy: {scipy.__version__}')"
         python -c "import yaml; print(f'PyYAML: {yaml.__version__}')"
-        python -c "import flask; print(f'Flask: {flask.__version__ if hasattr(flask, \"__version__\") else \"installed\"}')"
+        python -c "from importlib.metadata import version; print('Flask:', version('Flask'))"
         python -c "import werkzeug; print(f'Werkzeug: installed')"
         python -c "import PIL; print(f'Pillow: {PIL.__version__}')"
         python -c "import pytest; print(f'pytest: {pytest.__version__}')"

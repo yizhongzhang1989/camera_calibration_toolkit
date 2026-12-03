@@ -234,6 +234,33 @@ class TestEyeToHandCalibration(unittest.TestCase):
         print(f"📊 Successfully loaded {len(images)} image-pose pairs")
         return images, end2base_matrices
 
+    def test_refinement_is_stable_across_pose_roundoff(self):
+        camera_matrix, distortion, _ = self.perform_intrinsic_calibration(
+            self.intrinsic_data_dir, self.results_dir
+        )
+        images, poses = self.load_data(self.eye_to_hand_data_dir)
+        with open(os.path.join(self.eye_to_hand_data_dir, "chessboard_config.json")) as stream:
+            pattern = load_pattern_from_json(json.load(stream))
+        calibrator = EyeToHandCalibrator(
+            images=images,
+            end2base_matrices=poses,
+            calibration_pattern=pattern,
+            camera_matrix=camera_matrix,
+            distortion_coefficients=distortion,
+        )
+        result = calibrator.calibrate(method=cv2.CALIB_HAND_EYE_PARK)
+        self.assertIsNotNone(result)
+        initial = result["before_opt"]
+        errors = []
+        for dtype in (np.float64, np.float32):
+            calibrator.base2cam_matrix = initial["base2cam_matrix"].astype(dtype).astype(np.float64)
+            calibrator.target2end_matrix = initial["target2end_matrix"].astype(dtype).astype(np.float64)
+            calibrator.rms_error, calibrator.per_image_errors = calibrator.calculate_reprojection_errors()
+            _, error = calibrator.optimize_calibration()
+            errors.append(error)
+        self.assertLess(max(errors), 2.0)
+        self.assertLess(abs(errors[0] - errors[1]), 1e-3, f"Roundoff changed RMS: {errors}")
+
     def test_eye_to_hand_calibration(self):
         """
         Test complete eye-to-hand calibration workflow.

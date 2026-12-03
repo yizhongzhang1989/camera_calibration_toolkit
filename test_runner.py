@@ -67,11 +67,10 @@ def validate_examples():
             else:
                 print(f"FAIL - {example_path.name} - FAILED")
                 print(f"   Return code: {result.returncode}")
+                if result.stdout:
+                    print(result.stdout.strip())
                 if result.stderr:
-                    # Show first few lines of error
-                    error_lines = result.stderr.strip().split('\n')[:3]
-                    for line in error_lines:
-                        print(f"   Error: {line}")
+                    print(result.stderr.strip())
                         
         except subprocess.TimeoutExpired:
             print(f"TIMEOUT - {example_path.name} - TIMEOUT (5 minutes)")
@@ -250,10 +249,7 @@ def run_unit_tests():
                 if result.stdout:
                     print(result.stdout.strip())
                 if result.stderr:
-                    # Show first few lines of error
-                    error_lines = result.stderr.strip().split('\n')[:3]
-                    for line in error_lines:
-                        print(f"   Error: {line}")
+                    print(result.stderr.strip())
                         
         except subprocess.TimeoutExpired:
             print(f"TIMEOUT - {test_file} - TIMEOUT (5 minutes)")
@@ -266,6 +262,8 @@ def run_unit_tests():
 
 def main():
     """Main test runner."""
+    sys.stdout.reconfigure(encoding='utf-8', errors='backslashreplace')
+    sys.stderr.reconfigure(encoding='utf-8', errors='backslashreplace')
     parser = argparse.ArgumentParser(description="Camera Calibration Toolkit - Test Runner")
     parser.add_argument("--examples", action="store_true", help="Validate example scripts")
     parser.add_argument("--check", action="store_true", help="Check environment")

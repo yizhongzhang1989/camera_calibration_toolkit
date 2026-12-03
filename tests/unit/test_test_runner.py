@@ -1,5 +1,10 @@
 """The CLI runner must execute both pytest and unittest tests, not just imports."""
 
+import os
+from pathlib import Path
+import subprocess
+import sys
+
 import pytest
 
 import test_runner
@@ -48,3 +53,34 @@ def test_unit_test_runner_executes_tests(
 
     assert test_runner.run_unit_tests() is success
     assert expected_output in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("option", ["--tests", "--examples"])
+def test_cli_preserves_unicode_failure_details_with_legacy_console(tmp_path, option):
+    source = "raise AssertionError('robot \\U0001f916')\n"
+    if option == "--tests":
+        path = tmp_path / "test_failure.py"
+        source = "def test_failure():\n    " + source
+    else:
+        path = tmp_path / "examples" / "failure.py"
+        path.parent.mkdir()
+    path.write_text(source, encoding="utf-8")
+
+    result = subprocess.run(
+        [sys.executable, str(Path(test_runner.__file__).resolve()), option],
+        cwd=tmp_path,
+        env={
+            **os.environ,
+            "PYTHONIOENCODING": "cp1252",
+            "PYTHONUTF8": "0",
+            "PYTEST_DISABLE_PLUGIN_AUTOLOAD": "1",
+        },
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30,
+    )
+
+    assert result.returncode == 1
+    assert "AssertionError: robot \U0001f916" in result.stdout
+    assert "codec can't encode" not in result.stdout
