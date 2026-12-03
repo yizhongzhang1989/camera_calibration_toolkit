@@ -48,7 +48,7 @@ jobs:
             python-version: "3.11"
             arch: "aarch64"
           # macOS ARM (M1/M2) testing
-          - os: macos-14  # macOS 14 runs on Apple Silicon (ARM64)
+          - os: macos-15  # macOS 15 runs on Apple Silicon (ARM64)
             python-version: "3.11"
             arch: "arm64"
     
