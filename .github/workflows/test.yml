@@ -33,12 +33,36 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.11"
             arch: "x64"
+          - os: ubuntu-latest
+            python-version: "3.12"
+            arch: "x64"
+          - os: ubuntu-latest
+            python-version: "3.13"
+            arch: "x64"
+          - os: ubuntu-latest
+            python-version: "3.14"
+            arch: "x64"
+          - os: ubuntu-latest
+            python-version: "3.15"
+            arch: "x64"
           # Windows testing - key versions only (x86_64)
           - os: windows-latest
             python-version: "3.9"
             arch: "x64"
           - os: windows-latest
             python-version: "3.11"
+            arch: "x64"
+          - os: windows-latest
+            python-version: "3.12"
+            arch: "x64"
+          - os: windows-latest
+            python-version: "3.13"
+            arch: "x64"
+          - os: windows-latest
+            python-version: "3.14"
+            arch: "x64"
+          - os: windows-latest
+            python-version: "3.15"
             arch: "x64"
           # ARM64 testing on Ubuntu - key versions
           - os: ubuntu-latest
@@ -47,9 +71,33 @@ jobs:
           - os: ubuntu-latest
             python-version: "3.11"
             arch: "aarch64"
+          - os: ubuntu-latest
+            python-version: "3.12"
+            arch: "aarch64"
+          - os: ubuntu-latest
+            python-version: "3.13"
+            arch: "aarch64"
+          - os: ubuntu-latest
+            python-version: "3.14"
+            arch: "aarch64"
+          - os: ubuntu-latest
+            python-version: "3.15"
+            arch: "aarch64"
           # macOS ARM (M1/M2) testing
           - os: macos-15  # macOS 15 runs on Apple Silicon (ARM64)
             python-version: "3.11"
+            arch: "arm64"
+          - os: macos-15
+            python-version: "3.12"
+            arch: "arm64"
+          - os: macos-15
+            python-version: "3.13"
+            arch: "arm64"
+          - os: macos-15
+            python-version: "3.14"
+            arch: "arm64"
+          - os: macos-15
+            python-version: "3.15"
             arch: "arm64"
     
     steps:

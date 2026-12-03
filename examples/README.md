@@ -36,8 +36,8 @@ All example files in this directory are automatically validated through:
 
 1. **GitHub Actions CI/CD Pipeline**
    - Runs on every push and pull request
-   - Tests across multiple Python versions (3.8-3.11)
-   - Tests on both Ubuntu and Windows platforms
+   - Tests across multiple Python versions (3.8-3.15)
+   - Tests on Ubuntu (x86_64 and ARM64), Windows (x86_64) and macOS (ARM64)
 
 2. **Local Test Runner**
    ```bash
