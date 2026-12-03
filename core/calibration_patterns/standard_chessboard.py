@@ -9,6 +9,7 @@ import cv2
 import numpy as np
 from typing import Tuple, Optional, Dict, Any
 from .base import CalibrationPattern
+from ..drawing import DrawingStyle
 
 
 class StandardChessboard(CalibrationPattern):
@@ -150,7 +151,7 @@ class StandardChessboard(CalibrationPattern):
         """Draw chessboard corners using OpenCV's specialized function."""
         if corners is not None:
             pattern_size = self.get_pattern_size()
-            return cv2.drawChessboardCorners(image, pattern_size, corners, True)
+            return DrawingStyle(image).chessboard(image, pattern_size, corners)
         return image
 
     def generate_pattern_image(self, pixel_per_square: int = 100, 

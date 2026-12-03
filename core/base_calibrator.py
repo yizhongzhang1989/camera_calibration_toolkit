@@ -22,6 +22,7 @@ from abc import ABC, abstractmethod
 from typing import Tuple, List, Optional, Union
 from .calibration_patterns import CalibrationPattern
 from .utils import FilenameManager
+from .drawing import DrawingStyle
 
 
 class BaseCalibrator(ABC):
@@ -610,11 +611,9 @@ class BaseCalibrator(ABC):
                 # Ensure proper data types and formats for OpenCV calibration
                 img_pts = np.array(img_pts, dtype=np.float32)
                 
-                # For ArUco patterns, ensure proper array shape for calibration
-                if hasattr(self.calibration_pattern, 'pattern_id') and self.calibration_pattern.pattern_id == 'grid_board':
-                    # Grid board returns [N, 2] corners, need [N, 1, 2] for calibration
-                    if len(img_pts.shape) == 2 and img_pts.shape[1] == 2:
-                        img_pts = img_pts.reshape(-1, 1, 2)
+                # OpenCV detectors may return either [N, 2] or [N, 1, 2].
+                if len(img_pts.shape) == 2 and img_pts.shape[1] == 2:
+                    img_pts = img_pts.reshape(-1, 1, 2)
                 
                 # Store data at the same index as the image (maintaining alignment)
                 self.image_points[i] = img_pts
@@ -679,6 +678,7 @@ class BaseCalibrator(ABC):
             
             # Create copy of original image
             debug_img = img.copy()
+            style = DrawingStyle(debug_img)
             
             # Draw pattern-specific visualization
             if hasattr(self.calibration_pattern, 'draw_corners'):
@@ -687,7 +687,7 @@ class BaseCalibrator(ABC):
                 # Fallback: draw circles at corner locations
                 corners_2d = corners.reshape(-1, 2).astype(int)
                 for corner in corners_2d:
-                    cv2.circle(debug_img, tuple(corner), 5, (0, 255, 0), 2)
+                    style.circle(debug_img, tuple(corner), 5, (0, 255, 0), 2)
             
             # Get unique filename from filename manager to avoid duplicates
             if self.filename_manager:
@@ -722,6 +722,73 @@ class BaseCalibrator(ABC):
         
         return self.rvecs, self.tvecs
     
+    @staticmethod
+    def _draw_visible_pattern_axes(image, rvec, tvec, camera_matrix,
+                                   distortion_coefficients, lengths,
+                                   thickness=3, font_scale=0.8, label_offset=10):
+        """Draw at the real board origin, within a conservative pinhole viewport.
+
+        A polynomial distortion model is not a visibility test: extrapolating
+        an off-screen ray can fold it back into the image. Test camera depth and
+        the undistorted viewport *before* applying distortion. Do not relocate
+        an invisible board origin to a visible corner. Clip each 3-D axis to
+        this frustum before projecting, then clip its curved image segments.
+        """
+        height, width = image.shape[:2]
+        style = DrawingStyle(image)
+        axes = np.array([[0, 0, 0], [lengths[0], 0, 0],
+                         [0, lengths[1], 0], [0, 0, -lengths[2]]], dtype=float)
+        rotation = np.asarray(rvec, dtype=float)
+        if rotation.shape != (3, 3):
+            rotation = cv2.Rodrigues(rotation)[0]
+        camera_points = axes @ rotation.T + np.asarray(tvec).reshape(1, 3)
+        homogeneous = camera_points @ np.asarray(camera_matrix).T
+        # All margins are linear in camera coordinates, so intersection with
+        # an axis segment can be computed without projecting a point at z=0.
+        margins = np.column_stack((
+            camera_points[:, 2] - 1e-8, homogeneous[:, 0], homogeneous[:, 1],
+            (width - 1) * homogeneous[:, 2] - homogeneous[:, 0],
+            (height - 1) * homogeneous[:, 2] - homogeneous[:, 1],
+        ))
+        if not np.isfinite(margins).all():
+            return "hidden (invalid pose)"
+        if margins[0, 0] <= 0:
+            return "hidden (origin behind camera)"
+        if np.any(margins[0, 1:] < 0):
+            return "hidden (origin outside view)"
+
+        def inside(point):
+            return 0 <= point[0] < width and 0 <= point[1] < height
+
+        clipped = False
+        for i, (name, color) in enumerate(zip("XYZ", ((0, 0, 255), (0, 255, 0), (255, 0, 0))), 1):
+            outside = margins[i] < 0
+            fraction = (float(np.min(margins[0, outside] /
+                                    (margins[0, outside] - margins[i, outside])))
+                        if outside.any() else 1.0)
+            points = np.linspace(axes[0], fraction * axes[i], 33)
+            projected = cv2.projectPoints(points, rvec, tvec, camera_matrix,
+                                          distortion_coefficients)[0].reshape(-1, 2)
+            if not np.isfinite(projected).all() or np.max(np.abs(projected)) > 1e8:
+                return "hidden (invalid projection)"
+            if not inside(projected[0]):
+                return "hidden (origin outside view)"
+            pixels = np.rint(projected).astype(int)
+            endpoint_visible = fraction == 1.0 and inside(projected[-1])
+            clipped |= not endpoint_visible
+            for j, (start, end) in enumerate(zip(pixels[:-1], pixels[1:])):
+                visible, start, end = cv2.clipLine((0, 0, width, height), tuple(start), tuple(end))
+                if visible:
+                    if j == len(pixels) - 2 and endpoint_visible:
+                        style.arrowedLine(image, start, end, color, thickness, tipLength=0.8)
+                    else:
+                        style.line(image, start, end, color, thickness)
+            if endpoint_visible:
+                end = pixels[-1]
+                style.putText(image, name, (int(end[0]) + style.px(label_offset), int(end[1])),
+                            cv2.FONT_HERSHEY_SIMPLEX, font_scale, color, max(1, thickness - 1))
+        return "pattern origin (clipped)" if clipped else "pattern origin"
+
     def draw_reprojection_on_images(self, camera_matrix: Optional[np.ndarray] = None,
                                    distortion_coefficients: Optional[np.ndarray] = None) -> List[Optional[Tuple[str, np.ndarray]]]:
         """
@@ -798,6 +865,7 @@ class BaseCalibrator(ABC):
             
             # Create copy of original image
             debug_img = img.copy()
+            style = DrawingStyle(debug_img)
             
             # Project 3D object points to image plane
             reprojected_points, _ = cv2.projectPoints(
@@ -813,11 +881,11 @@ class BaseCalibrator(ABC):
             
             # Draw detected corners (green circles)
             for corner in detected_corners_2d.astype(int):
-                cv2.circle(debug_img, tuple(corner), 6, (0, 255, 0), 2)  # Green circles
+                style.circle(debug_img, tuple(corner), 6, (0, 255, 0), 2)  # Green circles
             
             # Draw reprojected points (red crosses)
             for point in reprojected_points.astype(int):
-                cv2.drawMarker(debug_img, tuple(point), (0, 0, 255), 
+                style.drawMarker(debug_img, tuple(point), (0, 0, 255),
                              cv2.MARKER_CROSS, 10, 2)  # Red crosses
             
             # Calculate axis length based on pattern dimensions (marker size)
@@ -828,70 +896,42 @@ class BaseCalibrator(ABC):
             else:
                 axis_length = 0.02  # Default 2cm
             
-            # Define 3D axis points at origin of calibration pattern coordinate system
-            axis_3d = np.float32([
-                [0, 0, 0],                  # Origin
-                [axis_length, 0, 0],        # X-axis (red)
-                [0, axis_length, 0],        # Y-axis (green)
-                [0, 0, -axis_length]        # Z-axis (blue) - negative to point up
-            ]).reshape(-1, 3)
-            
-            # Project 3D axis points to image plane
-            axis_2d, _ = cv2.projectPoints(
-                axis_3d, rvec, tvec, camera_matrix, distortion_coefficients
+            axes_status = self._draw_visible_pattern_axes(
+                debug_img, rvec, tvec, camera_matrix, distortion_coefficients,
+                (axis_length, axis_length, axis_length)
             )
-            axis_2d = axis_2d.reshape(-1, 2).astype(int)
-            
-            # Draw axes at pattern origin
-            origin = tuple(axis_2d[0])
-            x_end = tuple(axis_2d[1])
-            y_end = tuple(axis_2d[2])
-            z_end = tuple(axis_2d[3])
-            
-            # Draw axis lines
-            cv2.arrowedLine(debug_img, origin, x_end, (0, 0, 255), 3)    # X-axis: red
-            cv2.arrowedLine(debug_img, origin, y_end, (0, 255, 0), 3)    # Y-axis: green
-            cv2.arrowedLine(debug_img, origin, z_end, (255, 0, 0), 3)    # Z-axis: blue
-            
-            # Add axis labels
-            cv2.putText(debug_img, 'X', (x_end[0] + 10, x_end[1]), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 255), 2)
-            cv2.putText(debug_img, 'Y', (y_end[0] + 10, y_end[1]), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 255, 0), 2)
-            cv2.putText(debug_img, 'Z', (z_end[0] + 10, z_end[1]), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 0, 0), 2)
-            
+
             # Add legend in top-right corner
             img_height, img_width = debug_img.shape[:2]
-            legend_x = img_width - 250
-            legend_y_start = 30
+            legend_x = max(style.px(10), img_width - style.px(380))
+            legend_y_start = style.px(30)
             
             # Add semi-transparent background for legend
             overlay = debug_img.copy()
-            cv2.rectangle(overlay, (legend_x - 10, legend_y_start - 20), 
-                         (img_width - 10, legend_y_start + 85), (0, 0, 0), -1)
+            cv2.rectangle(overlay, (legend_x - style.px(10), legend_y_start - style.px(20)),
+                         (img_width - style.px(10), legend_y_start + style.px(85)), (0, 0, 0), -1)
             cv2.addWeighted(overlay, 0.7, debug_img, 0.3, 0, debug_img)
             
-            cv2.putText(debug_img, 'Reprojection Analysis:', (legend_x, legend_y_start), 
+            style.putText(debug_img, 'Reprojection Analysis:', (legend_x, legend_y_start),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-            cv2.putText(debug_img, 'Green: Detected corners', (legend_x, legend_y_start + 20), 
+            style.putText(debug_img, 'Green: Detected corners', (legend_x, legend_y_start + style.px(20)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 255, 0), 1)
-            cv2.putText(debug_img, 'Red: Reprojected points', (legend_x, legend_y_start + 40), 
+            style.putText(debug_img, 'Red: Reprojected points', (legend_x, legend_y_start + style.px(40)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 255), 1)
-            cv2.putText(debug_img, 'RGB Axes: Pattern origin', (legend_x, legend_y_start + 60), 
+            style.putText(debug_img, f'RGB Axes: {axes_status}', (legend_x, legend_y_start + style.px(60)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
             
             # Add per-image error in bottom-left corner
             error_text = f"RMS Error: {mean_error:.3f} pixels"
-            text_size = cv2.getTextSize(error_text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)[0]
+            text_size = style.getTextSize(error_text, cv2.FONT_HERSHEY_SIMPLEX, 0.7, 2)[0]
             
             # Add semi-transparent background for error text
             overlay = debug_img.copy()
-            cv2.rectangle(overlay, (5, img_height - text_size[1] - 15), 
-                         (text_size[0] + 15, img_height - 5), (0, 0, 0), -1)
+            cv2.rectangle(overlay, (style.px(5), img_height - text_size[1] - style.px(15)),
+                         (text_size[0] + style.px(15), img_height - style.px(5)), (0, 0, 0), -1)
             cv2.addWeighted(overlay, 0.8, debug_img, 0.2, 0, debug_img)
             
-            cv2.putText(debug_img, error_text, (10, img_height - 10), 
+            style.putText(debug_img, error_text, (style.px(10), img_height - style.px(10)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.7, (255, 255, 255), 2)
             
             # Get unique filename from filename manager to avoid duplicates
@@ -962,14 +1002,6 @@ class BaseCalibrator(ABC):
         
         debug_images = []
         
-        # Define 3D axis points with different lengths for each axis
-        axis_3d = np.float32([
-            [0, 0, 0],                    # Origin
-            [x_axis_length, 0, 0],        # X-axis (red) - full chessboard width
-            [0, y_axis_length, 0],        # Y-axis (green) - full chessboard height
-            [0, 0, -z_axis_length]        # Z-axis (blue) - one square size, negative to point up
-        ]).reshape(-1, 3)
-        
         for i, img in enumerate(self.images):
             # Skip images with no detection (None entries)
             if (self.image_points[i] is None or self.object_points[i] is None or 
@@ -984,6 +1016,7 @@ class BaseCalibrator(ABC):
             
             # Undistort the image
             undistorted_img = cv2.undistort(img, camera_matrix, distortion_coefficients)
+            style = DrawingStyle(undistorted_img)
             
             # Project 3D corner points to undistorted image plane
             corner_2d_undistorted, _ = cv2.projectPoints(
@@ -997,53 +1030,36 @@ class BaseCalibrator(ABC):
                 x, y = int(corner_2d[0]), int(corner_2d[1])
                 
                 # Draw corner point as a circle
-                cv2.circle(undistorted_img, (x, y), 6, (255, 255, 0), 2)  # Cyan circles
+                style.circle(undistorted_img, (x, y), 6, (255, 255, 0), 2)  # Cyan circles
             
-            # Project 3D axis points to image plane
-            axis_2d, _ = cv2.projectPoints(
-                axis_3d, rvec, tvec, camera_matrix, 
-                np.zeros((4, 1))  # No distortion for undistorted image
+            axes_status = self._draw_visible_pattern_axes(
+                undistorted_img, rvec, tvec, camera_matrix, np.zeros(5),
+                (x_axis_length, y_axis_length, z_axis_length),
+                thickness=5, font_scale=1.5, label_offset=15
             )
-            axis_2d = axis_2d.reshape(-1, 2).astype(int)
-            
-            # Draw axes
-            origin = tuple(axis_2d[0])
-            x_end = tuple(axis_2d[1])
-            y_end = tuple(axis_2d[2]) 
-            z_end = tuple(axis_2d[3])
-            
-            # Draw axis lines with thicker lines for better visibility
-            cv2.arrowedLine(undistorted_img, origin, x_end, (0, 0, 255), 5)  # X-axis: red
-            cv2.arrowedLine(undistorted_img, origin, y_end, (0, 255, 0), 5)  # Y-axis: green
-            cv2.arrowedLine(undistorted_img, origin, z_end, (255, 0, 0), 5)  # Z-axis: blue
-            
-            # Add labels with better positioning
-            cv2.putText(undistorted_img, 'X', (x_end[0] + 15, x_end[1]), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 0, 255), 3)
-            cv2.putText(undistorted_img, 'Y', (y_end[0] + 15, y_end[1]), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 1.5, (0, 255, 0), 3)
-            cv2.putText(undistorted_img, 'Z', (z_end[0] + 15, z_end[1]), 
-                       cv2.FONT_HERSHEY_SIMPLEX, 1.5, (255, 0, 0), 3)
-            
+
             # Add legend in top-left corner
-            legend_y_start = 30
-            cv2.putText(undistorted_img, 'Legend:', (10, legend_y_start), 
+            legend_y_start = style.px(30)
+            style.putText(undistorted_img, 'Legend:', (style.px(10), legend_y_start),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
-            cv2.putText(undistorted_img, 'Red: X-axis', (10, legend_y_start + 25), 
+            style.putText(undistorted_img, 'Red: X-axis', (style.px(10), legend_y_start + style.px(25)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 0, 255), 1)
-            cv2.putText(undistorted_img, 'Green: Y-axis', (10, legend_y_start + 45), 
+            style.putText(undistorted_img, 'Green: Y-axis', (style.px(10), legend_y_start + style.px(45)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (0, 255, 0), 1)
-            cv2.putText(undistorted_img, 'Blue: Z-axis', (10, legend_y_start + 65), 
+            style.putText(undistorted_img, 'Blue: Z-axis', (style.px(10), legend_y_start + style.px(65)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 0, 0), 1)
-            cv2.putText(undistorted_img, 'Cyan: Corner points', (10, legend_y_start + 85), 
+            style.putText(undistorted_img, 'Cyan: Corner points', (style.px(10), legend_y_start + style.px(85)),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 0), 1)
             
+            style.putText(undistorted_img, f'Axes: {axes_status}', (style.px(10), legend_y_start + style.px(105)),
+                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
+
             # Add pattern information in bottom-right corner
             info_text = f"Pattern points: {len(objp)}"
-            text_size = cv2.getTextSize(info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
-            info_x = undistorted_img.shape[1] - text_size[0] - 10
-            info_y = undistorted_img.shape[0] - 10
-            cv2.putText(undistorted_img, info_text, (info_x, info_y),
+            text_size = style.getTextSize(info_text, cv2.FONT_HERSHEY_SIMPLEX, 0.5, 1)[0]
+            info_x = undistorted_img.shape[1] - text_size[0] - style.px(10)
+            info_y = undistorted_img.shape[0] - style.px(10)
+            style.putText(undistorted_img, info_text, (info_x, info_y),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
             
             # Get unique filename from filename manager to avoid duplicates
@@ -1079,6 +1095,7 @@ class BaseCalibrator(ABC):
         
         # Create blank image with white background
         vis_img = np.ones((self.image_size[1], self.image_size[0], 3), dtype=np.uint8) * 255
+        style = DrawingStyle(vis_img)
         
         # Count valid images (images with detected points)
         valid_images = []
@@ -1123,29 +1140,29 @@ class BaseCalibrator(ABC):
                 # Check if point is within image bounds
                 x, y = point[0], point[1]
                 if 0 <= x < self.image_size[0] and 0 <= y < self.image_size[1]:
-                    cv2.circle(vis_img, (x, y), 3, color, -1)  # Filled circles
-                    cv2.circle(vis_img, (x, y), 4, (128, 128, 128), 1)  # Gray outline for visibility
+                    style.circle(vis_img, (x, y), 3, color, -1)  # Filled circles
+                    style.circle(vis_img, (x, y), 4, (128, 128, 128), 1)  # Gray outline for visibility
         
         # Add title and legend
         title_text = f"Image Points Distribution ({num_valid} images)"
-        cv2.putText(vis_img, title_text, (10, 30), 
+        style.putText(vis_img, title_text, (style.px(10), style.px(30)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (0, 0, 0), 2)
         
         # Add color legend in top-right corner
-        legend_x = self.image_size[0] - 200
-        legend_y_start = 50
+        legend_x = self.image_size[0] - style.px(200)
+        legend_y_start = style.px(50)
         
-        cv2.putText(vis_img, 'Legend:', (legend_x, legend_y_start), 
+        style.putText(vis_img, 'Legend:', (legend_x, legend_y_start),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
         
         # Show a few color samples
         sample_colors = min(5, num_valid)  # Show up to 5 color samples
         for i in range(sample_colors):
-            y_pos = legend_y_start + 25 + i * 20
+            y_pos = legend_y_start + style.px(25) + style.px(i * 20)
             if i < len(colors):
                 color = colors[i]
-                cv2.circle(vis_img, (legend_x + 10, y_pos), 5, color, -1)
-                cv2.putText(vis_img, f'Image {valid_images[i] + 1}', (legend_x + 25, y_pos + 5), 
+                style.circle(vis_img, (legend_x + style.px(10), y_pos), 5, color, -1)
+                style.putText(vis_img, f'Image {valid_images[i] + 1}', (legend_x + style.px(25), y_pos + style.px(5)),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
         
         # Add info about unused images (black points)
@@ -1153,19 +1170,19 @@ class BaseCalibrator(ABC):
             unused_count = sum(1 for i, err in enumerate(self.per_image_errors) 
                              if i < len(self.image_points) and self.image_points[i] is not None and err is None)
             if unused_count > 0:
-                y_pos = legend_y_start + 25 + sample_colors * 20 + 10
-                cv2.circle(vis_img, (legend_x + 10, y_pos), 5, (0, 0, 0), -1)
-                cv2.putText(vis_img, f'Unused ({unused_count})', (legend_x + 25, y_pos + 5), 
+                y_pos = legend_y_start + style.px(25) + style.px(sample_colors * 20 + 10)
+                style.circle(vis_img, (legend_x + style.px(10), y_pos), 5, (0, 0, 0), -1)
+                style.putText(vis_img, f'Unused ({unused_count})', (legend_x + style.px(25), y_pos + style.px(5)),
                            cv2.FONT_HERSHEY_SIMPLEX, 0.4, (0, 0, 0), 1)
         
         # Add statistics in bottom-left corner
         total_points = sum(len(points.reshape(-1, 2)) for points in self.image_points if points is not None)
         stats_text = f"Total points: {total_points}"
-        cv2.putText(vis_img, stats_text, (10, self.image_size[1] - 40),
+        style.putText(vis_img, stats_text, (style.px(10), self.image_size[1] - style.px(40)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
         
         coverage_text = f"Image coverage: {num_valid}/{len(self.image_points)} images"
-        cv2.putText(vis_img, coverage_text, (10, self.image_size[1] - 15),
+        style.putText(vis_img, coverage_text, (style.px(10), self.image_size[1] - style.px(15)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (0, 0, 0), 2)
         
         return vis_img
@@ -1208,6 +1225,7 @@ class BaseCalibrator(ABC):
         
         # Create blank image with black background
         error_img = np.zeros((self.image_size[1], self.image_size[0], 3), dtype=np.uint8)
+        style = DrawingStyle(error_img)
         
         # Collect all reprojection errors to determine color mapping range
         all_errors = []
@@ -1249,8 +1267,8 @@ class BaseCalibrator(ABC):
         
         if not all_errors:
             # No valid reprojection data - return black image with error message
-            cv2.putText(error_img, 'No valid reprojection data available', 
-                       (self.image_size[0]//2 - 200, self.image_size[1]//2), 
+            style.putText(error_img, 'No valid reprojection data available',
+                       (self.image_size[0]//2 - style.px(200), self.image_size[1]//2),
                        cv2.FONT_HERSHEY_SIMPLEX, 0.8, (128, 128, 128), 2)
             return error_img
         
@@ -1304,67 +1322,67 @@ class BaseCalibrator(ABC):
                     
                     # Only draw arrow if it has meaningful length (> 1 pixel)
                     arrow_length = np.sqrt(arrow_length_x**2 + arrow_length_y**2)
-                    if arrow_length > 1.0:
-                        cv2.arrowedLine(error_img, (x, y), (end_x, end_y), color, thickness, tipLength=0.4)
+                    if arrow_length > style.scale:
+                        style.arrowedLine(error_img, (x, y), (end_x, end_y), color, thickness, tipLength=0.4)
                     else:
                         # For very small errors, draw a small circle
-                        cv2.circle(error_img, (x, y), max(1, thickness), color, -1)
+                        style.circle(error_img, (x, y), max(1, thickness), color, -1)
         
         # Add title and statistics
         title_text = f"Reprojection Error Vector Map ({len(valid_points_data)} images)"
-        cv2.putText(error_img, title_text, (10, 30), 
+        style.putText(error_img, title_text, (style.px(10), style.px(30)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 255, 255), 2)
         
         # Add error statistics in bottom-left corner
-        stats_y_start = self.image_size[1] - 120
-        cv2.putText(error_img, f"Min Error: {min_error:.3f} px", (10, stats_y_start), 
+        stats_y_start = self.image_size[1] - style.px(120)
+        style.putText(error_img, f"Min Error: {min_error:.3f} px", (style.px(10), stats_y_start),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(error_img, f"Max Error: {max_error:.3f} px", (10, stats_y_start + 20), 
+        style.putText(error_img, f"Max Error: {max_error:.3f} px", (style.px(10), stats_y_start + style.px(20)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(error_img, f"Mean Error: {mean_error:.3f} px", (10, stats_y_start + 40), 
+        style.putText(error_img, f"Mean Error: {mean_error:.3f} px", (style.px(10), stats_y_start + style.px(40)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(error_img, f"RMS Error: {rms_error:.3f} px", (10, stats_y_start + 60), 
+        style.putText(error_img, f"RMS Error: {rms_error:.3f} px", (style.px(10), stats_y_start + style.px(60)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(error_img, f"Total Points: {len(all_errors)}", (10, stats_y_start + 80), 
+        style.putText(error_img, f"Total Points: {len(all_errors)}", (style.px(10), stats_y_start + style.px(80)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
-        cv2.putText(error_img, f"Max X/Y Error: {max_abs_error:.3f} px", (10, stats_y_start + 100), 
+        style.putText(error_img, f"Max X/Y Error: {max_abs_error:.3f} px", (style.px(10), stats_y_start + style.px(100)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.5, (255, 255, 255), 1)
         
         # Add arrow legend in top-right corner
-        legend_x = self.image_size[0] - 300
-        legend_y_start = 50
+        legend_x = self.image_size[0] - style.px(300)
+        legend_y_start = style.px(50)
         
-        cv2.putText(error_img, 'Arrow Vector Legend:', (legend_x, legend_y_start), 
+        style.putText(error_img, 'Arrow Vector Legend:', (legend_x, legend_y_start),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.6, (255, 255, 255), 2)
         
         # Draw example arrows showing different error magnitudes
-        arrow_center_x = legend_x + 80
-        arrow_center_y = legend_y_start + 40
+        arrow_center_x = legend_x + style.px(80)
+        arrow_center_y = legend_y_start + style.px(40)
         
         # Small error arrow (green)
-        cv2.arrowedLine(error_img, (arrow_center_x, arrow_center_y), 
-                       (arrow_center_x + 20, arrow_center_y), (0, 255, 0), 1, tipLength=0.4)
-        cv2.putText(error_img, 'Low Error', (arrow_center_x + 25, arrow_center_y + 5), 
+        style.arrowedLine(error_img, (arrow_center_x, arrow_center_y),
+                       (arrow_center_x + style.px(20), arrow_center_y), (0, 255, 0), 1, tipLength=0.4)
+        style.putText(error_img, 'Low Error', (arrow_center_x + style.px(25), arrow_center_y + style.px(5)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
         
         # Medium error arrow (yellow)
-        cv2.arrowedLine(error_img, (arrow_center_x, arrow_center_y + 25), 
-                       (arrow_center_x + 30, arrow_center_y + 25), (0, 255, 255), 2, tipLength=0.4)
-        cv2.putText(error_img, 'Med Error', (arrow_center_x + 35, arrow_center_y + 30), 
+        style.arrowedLine(error_img, (arrow_center_x, arrow_center_y + style.px(25)),
+                       (arrow_center_x + style.px(30), arrow_center_y + style.px(25)), (0, 255, 255), 2, tipLength=0.4)
+        style.putText(error_img, 'Med Error', (arrow_center_x + style.px(35), arrow_center_y + style.px(30)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
         
         # High error arrow (red)
-        cv2.arrowedLine(error_img, (arrow_center_x, arrow_center_y + 50), 
-                       (arrow_center_x + 40, arrow_center_y + 50), (0, 0, 255), 3, tipLength=0.4)
-        cv2.putText(error_img, 'High Error', (arrow_center_x + 45, arrow_center_y + 55), 
+        style.arrowedLine(error_img, (arrow_center_x, arrow_center_y + style.px(50)),
+                       (arrow_center_x + style.px(40), arrow_center_y + style.px(50)), (0, 0, 255), 3, tipLength=0.4)
+        style.putText(error_img, 'High Error', (arrow_center_x + style.px(45), arrow_center_y + style.px(55)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
         
         # Legend explanation
-        cv2.putText(error_img, 'Arrow Direction: Error Vector', (legend_x, arrow_center_y + 80), 
+        style.putText(error_img, 'Arrow Direction: Error Vector', (legend_x, arrow_center_y + style.px(80)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
-        cv2.putText(error_img, 'Arrow Length & Color: Magnitude', (legend_x, arrow_center_y + 95), 
+        style.putText(error_img, 'Arrow Length & Color: Magnitude', (legend_x, arrow_center_y + style.px(95)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
-        cv2.putText(error_img, 'Arrow Thickness: Magnitude', (legend_x, arrow_center_y + 110), 
+        style.putText(error_img, 'Arrow Thickness: Magnitude', (legend_x, arrow_center_y + style.px(110)),
                    cv2.FONT_HERSHEY_SIMPLEX, 0.4, (255, 255, 255), 1)
         
         return error_img

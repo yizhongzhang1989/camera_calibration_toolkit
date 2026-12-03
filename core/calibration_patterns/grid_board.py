@@ -10,6 +10,7 @@ import cv2
 import numpy as np
 from typing import Tuple, Optional, Dict, Any
 from .base import CalibrationPattern
+from ..drawing import DrawingStyle
 
 
 class GridBoard(CalibrationPattern):
@@ -334,11 +335,60 @@ class GridBoard(CalibrationPattern):
                 )
             
             marker_ids = sorted_ids
-            
+            # Refine large seeds and reject tool-occluded intersections independently
+            # of the camera fit, preserving whole-tag point identity.
+            if self.enable_symm_corners:
+                image_points, marker_ids = self._refine_symmetric_corners(gray, image_points, marker_ids)
+                if len(marker_ids) == 0:
+                    return False, None, None
             return True, image_points, marker_ids
         
         return False, None, None
     
+    def _refine_symmetric_corners(self, gray, points, marker_ids):
+        # Scale the search with visible marker size; cap it below the corner gap.
+        points = np.array(points, np.float32).reshape(-1, 2).copy()
+        edge = np.median(np.linalg.norm(np.roll(points.reshape(-1, 4, 2), 1, axis=1) - points.reshape(-1, 4, 2), axis=2))
+        win = int(np.clip(round(edge * 0.05), 5, 31))
+        # A partial refinement window biases intersections near the image edge.
+        # Missing quadrants are not valid contrast evidence for a physical corner.
+        inside = ((points[:, 0] >= win + 1) & (points[:, 1] >= win + 1)
+                  & (points[:, 0] < gray.shape[1] - win - 1)
+                  & (points[:, 1] < gray.shape[0] - win - 1)).reshape(-1, 4).all(axis=1)
+        points = points.reshape(-1, 4, 2)[inside].reshape(-1, 2)
+        marker_ids = np.asarray(marker_ids)[inside]
+        if not len(points):
+            return points, marker_ids
+        points = cv2.cornerSubPix(gray, points, (win, win), (-1, -1), (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 60, 0.0001))
+        valid = []
+        scores = []
+        for (m, p) in enumerate(points.reshape(-1, 4, 2)):
+            if (np.any(p < win + 1) or np.any(p[:, 0] >= gray.shape[1] - win - 1)
+                    or np.any(p[:, 1] >= gray.shape[0] - win - 1)):
+                continue
+            u = (p[1] - p[0] + (p[2] - p[3])) * 0.5
+            v = (p[3] - p[0] + (p[2] - p[1])) * 0.5
+            u = u / np.linalg.norm(u)
+            v = v / np.linalg.norm(v)
+            distance = float(np.clip(edge * 0.025, 4, 12))
+            quality = []
+            for pt in p:
+                vals = []
+                for (a, b) in [(1, 1), (1, -1), (-1, -1), (-1, 1)]:
+                    point = pt + distance * (a * u + b * v)
+                    if np.any(point < 2) or point[0] >= gray.shape[1] - 2 or point[1] >= gray.shape[0] - 2:
+                        vals.append(127)
+                        continue
+                    vals.append(float(cv2.getRectSubPix(gray, (3, 3), tuple(point.astype(float))).mean()))
+                d0 = np.array(vals)[[0, 2]]
+                d1 = np.array(vals)[[1, 3]]
+                (bright, dark) = (d0, d1) if d0.mean() > d1.mean() else (d1, d0)
+                quality.append(float(bright.min() - dark.max()))
+            scores.append(quality)
+            if min(quality) > 20:
+                valid.extend(range(4 * m, 4 * m + 4))
+        return points[valid], np.asarray(marker_ids)[np.asarray(valid[::4], dtype=int) // 4]
+
     def generate_object_points(self, point_ids: Optional[np.ndarray] = None) -> np.ndarray:
         """Generate 3D object points for Marker Grid."""
         # When reverse is active, OpenCV's getObjPoints doesn't know about the remapping,
@@ -453,6 +503,7 @@ class GridBoard(CalibrationPattern):
         if corners is not None and len(corners) > 0:
             # Make a copy of the image to avoid modifying the original
             result_image = image.copy()
+            style = DrawingStyle(result_image)
             
             # corners should be in the format [N*4, 2] from detect_corners
             # We need to reshape it back to [N, 4, 2] for ArUco drawing functions
@@ -473,9 +524,9 @@ class GridBoard(CalibrationPattern):
                         if len(ids_array.shape) == 1:
                             # Reshape from (N,) to (N, 1)
                             ids_array = ids_array.reshape(-1, 1)
-                        cv2.aruco.drawDetectedMarkers(result_image, corners_list, ids_array)
+                        style.markers(result_image, corners_list, ids_array)
                     else:
-                        cv2.aruco.drawDetectedMarkers(result_image, corners_list)
+                        style.markers(result_image, corners_list)
                 except Exception as e:
                     # Fallback: draw simple circles and lines for corners
                     colors = [(0, 255, 0), (255, 0, 0), (0, 0, 255), (255, 255, 0)]
@@ -484,20 +535,20 @@ class GridBoard(CalibrationPattern):
                         for j, corner in enumerate(corner_set):
                             if len(corner) >= 2:  # Ensure corner has x, y coordinates
                                 x, y = int(corner[0]), int(corner[1])
-                                cv2.circle(result_image, (x, y), 5, colors[j % 4], -1)
-                                cv2.putText(result_image, str(j), (x+8, y), 
+                                style.circle(result_image, (x, y), 5, colors[j % 4], -1)
+                                style.putText(result_image, str(j), (x+style.px(8), y),
                                           cv2.FONT_HERSHEY_SIMPLEX, 0.5, colors[j % 4], 1)
                         
                         # Draw marker outline
                         pts = corner_set.astype(int).reshape((-1, 1, 2))
-                        cv2.polylines(result_image, [pts], True, (255, 255, 255), 2)
+                        style.polylines(result_image, [pts], True, (255, 255, 255), 2)
                         
                         # Draw marker ID if available
                         if point_ids is not None and i < len(point_ids):
                             center = corner_set.mean(axis=0).astype(int)
                             if len(center) >= 2:  # Ensure center has x, y coordinates
-                                cv2.putText(result_image, str(point_ids[i]), 
-                                          (int(center[0])-10, int(center[1])+5), 
+                                style.putText(result_image, str(point_ids[i]),
+                                          (int(center[0])-style.px(10), int(center[1])+style.px(5)),
                                           cv2.FONT_HERSHEY_SIMPLEX, 0.8, (255, 0, 255), 2)
             else:
                 # Fallback: just draw all points as circles
@@ -516,7 +567,7 @@ class GridBoard(CalibrationPattern):
                 for i, corner in enumerate(corners_flat):
                     if len(corner) >= 2:  # Ensure corner has at least x, y coordinates
                         x, y = int(corner[0]), int(corner[1])
-                        cv2.circle(result_image, (x, y), 5, (0, 255, 0), -1)
+                        style.circle(result_image, (x, y), 5, (0, 255, 0), -1)
             
             return result_image
         return image

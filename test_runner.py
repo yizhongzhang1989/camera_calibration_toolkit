@@ -224,9 +224,9 @@ def run_unit_tests():
         print(f"\nRunning {test_file}...")
         
         try:
-            # Run the test file
+            # Use pytest for both unittest classes and fixture-based tests.
             result = subprocess.run(
-                [sys.executable, test_file], 
+                [sys.executable, "-m", "pytest", "-q", test_file],
                 capture_output=True, 
                 text=True, 
                 timeout=300,  # 5 minute timeout
@@ -242,11 +242,13 @@ def run_unit_tests():
                 # Show test summary if available
                 output_lines = result.stdout.strip().split('\n')
                 for line in output_lines[-3:]:  # Show last few lines (usually contains summary)
-                    if 'OK' in line or 'PASSED' in line or 'FAILED' in line or 'ERROR' in line:
+                    if any(status in line.lower() for status in ('ok', 'passed', 'failed', 'error', 'skipped')):
                         print(f"   {line}")
             else:
                 print(f"FAIL - {test_file} - FAILED")
                 print(f"   Return code: {result.returncode}")
+                if result.stdout:
+                    print(result.stdout.strip())
                 if result.stderr:
                     # Show first few lines of error
                     error_lines = result.stderr.strip().split('\n')[:3]

@@ -635,11 +635,9 @@ class HandEyeBaseCalibrator(BaseCalibrator):
                 # Ensure proper data types and formats for OpenCV calibration
                 img_pts = np.array(img_pts, dtype=np.float32)
                 
-                # For ArUco patterns, ensure proper array shape for calibration
-                if hasattr(self.calibration_pattern, 'pattern_id') and self.calibration_pattern.pattern_id == 'grid_board':
-                    # Grid board returns [N, 2] corners, need [N, 1, 2] for calibration
-                    if len(img_pts.shape) == 2 and img_pts.shape[1] == 2:
-                        img_pts = img_pts.reshape(-1, 1, 2)
+                # OpenCV detectors may return either [N, 2] or [N, 1, 2].
+                if len(img_pts.shape) == 2 and img_pts.shape[1] == 2:
+                    img_pts = img_pts.reshape(-1, 1, 2)
                 
                 # Store data at the same index as the image (maintaining alignment)
                 self.image_points[i] = img_pts
