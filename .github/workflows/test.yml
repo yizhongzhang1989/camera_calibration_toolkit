@@ -3,10 +3,10 @@ name: Camera Calibration Toolkit Tests
 on:
   push:
     # Run on all branches
-    branches: [ "*" ]
+    branches: [ "**" ]
   pull_request:
     # Run on pull requests to any branch  
-    branches: [ "*" ]
+    branches: [ "**" ]
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:

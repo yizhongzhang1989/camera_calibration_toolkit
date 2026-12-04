@@ -35,7 +35,7 @@ This directory contains example scripts demonstrating how to use the Camera Cali
 All example files in this directory are automatically validated through:
 
 1. **GitHub Actions CI/CD Pipeline**
-   - Runs six representative combinations on every push and pull request
+   - Runs six representative combinations on pushes to every branch, including names such as `feature/calibration`, and pull requests targeting any branch
    - Runs all 25 combinations every Monday at 02:17 UTC on the default branch, or manually with `full_matrix` enabled
    - Tests across multiple Python versions (3.8-3.15)
    - Tests on Ubuntu (x86_64 and ARM64), Windows (x86_64) and macOS (ARM64)
@@ -49,6 +49,21 @@ All example files in this directory are automatically validated through:
    ```bash
    python test_runner.py --quick
    ```
+
+Both CI profiles run environment checks, all unit tests and all examples; only the
+Python/platform matrix is reduced for routine checks. The branch filters use `**`
+because `*` does not match `/` in branch names. Tag pushes do not trigger this workflow.
+
+The workflow must exist on the branch being pushed. Updating a parent repository's
+submodule pointer does not push this repository or trigger its checks. Scheduled
+checks use the latest default-branch commit, so schedule changes must reach that branch.
+Use **Actions > Camera Calibration Toolkit Tests > Run workflow** to check another
+branch manually; enable `full_matrix` for the complete matrix.
+
+If a commit has no workflow run at all, check repository Actions settings and the
+push credentials as well as branch filters. Pushes made with a workflow's
+`GITHUB_TOKEN` do not start another push workflow; see
+[GitHub's trigger rules](https://docs.github.com/en/actions/how-tos/writing-workflows/choosing-when-your-workflow-runs/triggering-a-workflow).
 
 ### Test Criteria
 
