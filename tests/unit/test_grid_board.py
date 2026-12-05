@@ -484,6 +484,34 @@ class TestGridBoardDrawCorners(unittest.TestCase):
 class TestGridBoardSymmCorners(unittest.TestCase):
     """Test GridBoard symmetric corners (AprilTag/Kalibr style)."""
 
+    def test_decoded_identity_survives_rejected_symmetric_junction(self):
+        gb = GridBoard(width=3, height=3, marker_size=0.022, marker_spacing=0.0066,
+                       border_bits=2, enable_symm_corners=True,
+                       dictionary_id=cv2.aruco.DICT_APRILTAG_36h11)
+        image = gb.generate_pattern_image(pixel_per_square=120, border_pixels=32)
+        found, points, ids = gb.detect_marker_corners(image)
+        self.assertTrue(found)
+        np.testing.assert_array_equal(ids, np.arange(9))
+        self.assertEqual(points.shape, (36, 2))
+        self.assertIn(4, gb.detect_corners(image)[2])
+        x, y = np.rint(points[16] + [5, -5]).astype(int)
+        image[y-2:y+3, x-2:x+3] = 0
+        # Only a junction outside the code is shadowed. Calibration must reject
+        # the affected marker even though its dictionary identity is readable.
+        self.assertIn(4, gb.detect_marker_corners(image)[2])
+        self.assertNotIn(4, gb.detect_corners(image)[2])
+
+    def test_marker_corners_empty_and_standard_behavior(self):
+        gb = GridBoard(width=3, height=2, marker_size=0.04, marker_spacing=0.01)
+        self.assertEqual(gb.detect_marker_corners(np.full((200, 200), 255, np.uint8)),
+                         (False, None, None))
+        image = gb.generate_pattern_image(pixel_per_square=120, border_pixels=32)
+        decoded = gb.detect_marker_corners(image)
+        accepted = gb.detect_corners(image)
+        self.assertTrue(decoded[0])
+        np.testing.assert_array_equal(decoded[1], accepted[1])
+        np.testing.assert_array_equal(decoded[2], accepted[2])
+
     def test_enable_symm_corners_creation(self):
         """Test creating a GridBoard with enable_symm_corners=True."""
         gb = GridBoard(width=3, height=2, marker_size=0.04, marker_spacing=0.01,

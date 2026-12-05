@@ -296,8 +296,16 @@ class GridBoard(CalibrationPattern):
             ]
         }
         
-    def detect_corners(self, image: np.ndarray, **kwargs) -> Tuple[bool, Optional[np.ndarray], Optional[np.ndarray]]:
-        """Detect ArUco markers in the grid board."""
+    def detect_marker_corners(self, image: np.ndarray) -> Tuple[bool, Optional[np.ndarray], Optional[np.ndarray]]:
+        """Decode marker boundaries without accepting calibration intersections.
+
+        Returns ``(found, points, ids)`` with points shaped ``(4*N, 2)``
+        and sorted marker IDs shaped ``(N,)``. Points retain the decoder's
+        corner order and configured contour/subpixel refinement. They have
+        not passed symmetric-junction refinement or quadrant-contrast checks.
+        Dictionary markers outside this board's ID range may also be decoded;
+        callers must resolve board membership and duplicate identities.
+        """
         # Use base class utility to convert to grayscale
         gray = self.convert_to_grayscale(image)
             
@@ -332,24 +340,26 @@ class GridBoard(CalibrationPattern):
             
             image_points = np.array(all_corners, dtype=np.float32)
             
-            # When symm corners are enabled, each marker corner has a chessboard-like
-            # saddle point pattern. Use cornerSubPix to refine to sub-pixel accuracy.
-            if self.enable_symm_corners:
-                criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
-                image_points = cv2.cornerSubPix(
-                    gray, image_points, winSize=(5, 5), zeroZone=(-1, -1), criteria=criteria
-                )
-            
             marker_ids = sorted_ids
-            # Refine large seeds and reject tool-occluded intersections independently
-            # of the camera fit, preserving whole-tag point identity.
-            if self.enable_symm_corners:
-                image_points, marker_ids = self._refine_symmetric_corners(gray, image_points, marker_ids)
-                if len(marker_ids) == 0:
-                    return False, None, None
             return True, image_points, marker_ids
         
         return False, None, None
+
+    def detect_corners(self, image: np.ndarray, **kwargs) -> Tuple[bool, Optional[np.ndarray], Optional[np.ndarray]]:
+        """Detect calibration corners, retaining the symmetric quality gates."""
+        gray = self.convert_to_grayscale(image)
+        found, image_points, marker_ids = self.detect_marker_corners(gray)
+        if not found:
+            return False, None, None
+        if self.enable_symm_corners:
+            criteria = (cv2.TERM_CRITERIA_EPS + cv2.TERM_CRITERIA_MAX_ITER, 30, 0.001)
+            image_points = cv2.cornerSubPix(
+                gray, image_points, winSize=(5, 5), zeroZone=(-1, -1), criteria=criteria
+            )
+            image_points, marker_ids = self._refine_symmetric_corners(gray, image_points, marker_ids)
+            if len(marker_ids) == 0:
+                return False, None, None
+        return True, image_points, marker_ids
     
     def _refine_symmetric_corners(self, gray, points, marker_ids):
         # Scale the search with visible marker size; cap it below the corner gap.
