@@ -130,18 +130,24 @@ class GridBoard(CalibrationPattern):
             except AttributeError:
                 raise ValueError("Marker Grid boards are not supported in this OpenCV version")
         
+        # Symmetric board junctions can pull the detector's small subpixel
+        # window onto a single edge, away from the saddle point. Start from
+        # fitted marker contours; the existing symmetric refinement and
+        # quadrant-contrast rejection below still decide which corners pass.
+        refinement = (cv2.aruco.CORNER_REFINE_CONTOUR if self.enable_symm_corners
+                      else cv2.aruco.CORNER_REFINE_SUBPIX)
         # Detector parameters with corner refinement enabled
         try:
             # OpenCV 4.7+ method
             self.detector_params = cv2.aruco.DetectorParameters()
             # Enable corner refinement for better accuracy
-            self.detector_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+            self.detector_params.cornerRefinementMethod = refinement
         except AttributeError:
             # Older OpenCV method
             self.detector_params = cv2.aruco.DetectorParameters_create()
             try:
                 # Enable corner refinement if available
-                self.detector_params.cornerRefinementMethod = cv2.aruco.CORNER_REFINE_SUBPIX
+                self.detector_params.cornerRefinementMethod = refinement
             except AttributeError:
                 pass  # Corner refinement not available in this OpenCV version
         
