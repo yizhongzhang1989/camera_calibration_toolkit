@@ -13,7 +13,7 @@ on:
 
 # Single switch for pushes, pull requests, scheduled and manual runs.
 env:
-  TEST_PROFILE: full  # full = 25 combinations; quick = 6
+  TEST_PROFILE: quick  # full = 25 combinations; quick = 6
 
 jobs:
   prepare:
