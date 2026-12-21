@@ -11,29 +11,16 @@ import pytest
 import yaml
 
 
-@pytest.mark.parametrize(
-    "event,full_matrix,expected_count",
-    [
-        ("push", False, 6),
-        ("pull_request", False, 6),
-        ("workflow_dispatch", False, 6),
-        ("workflow_dispatch", True, 25),
-        ("schedule", False, 25),
-    ],
-)
-def test_workflow_emits_expected_matrix(tmp_path, event, full_matrix, expected_count):
-    root = Path(__file__).resolve().parents[2]
-    workflow = yaml.safe_load((root / ".github/workflows/test.yml").read_text(encoding="utf-8"))
-    step = next(step for step in workflow["jobs"]["prepare"]["steps"] if step.get("id") == "matrix")
+ROOT = Path(__file__).resolve().parents[2]
+WORKFLOW = yaml.safe_load((ROOT / ".github/workflows/test.yml").read_text(encoding="utf-8"))
+
+
+def emit_matrix(tmp_path, profile):
+    step = next(step for step in WORKFLOW["jobs"]["prepare"]["steps"] if step.get("id") == "matrix")
     output = tmp_path / "github-output"
     subprocess.run(
         [sys.executable, "-c", step["run"]],
-        env={
-            **os.environ,
-            "EVENT_NAME": event,
-            "FULL_MATRIX": json.dumps(full_matrix),
-            "GITHUB_OUTPUT": str(output),
-        },
+        env={**os.environ, "TEST_PROFILE": profile, "GITHUB_OUTPUT": str(output)},
         check=True,
         capture_output=True,
         text=True,
@@ -43,7 +30,29 @@ def test_workflow_emits_expected_matrix(tmp_path, event, full_matrix, expected_c
     assert name == "matrix"
     matrix = json.loads(value)
     assert set(matrix) == {"include"}
-    rows = matrix["include"]
+    return matrix["include"]
+
+
+def test_all_triggers_share_one_profile():
+    # PyYAML's YAML 1.1 loader treats an unquoted "on" key as True.
+    triggers = WORKFLOW.get("on", WORKFLOW.get(True))
+    assert set(triggers) == {"push", "pull_request", "schedule", "workflow_dispatch"}
+    assert WORKFLOW["env"]["TEST_PROFILE"] in {"full", "quick"}
+    assert not triggers["workflow_dispatch"]
+    prepare = WORKFLOW["jobs"]["prepare"]
+    assert "TEST_PROFILE" not in prepare.get("env", {})
+    assert all("TEST_PROFILE" not in step.get("env", {}) for step in prepare["steps"])
+
+
+def test_invalid_profile_is_not_silently_downgraded(tmp_path):
+    with pytest.raises(subprocess.CalledProcessError) as error:
+        emit_matrix(tmp_path, "ful")
+    assert "Invalid TEST_PROFILE" in error.value.stderr
+
+
+@pytest.mark.parametrize("profile,expected_count", [("full", 25), ("quick", 6)])
+def test_workflow_emits_expected_matrix(tmp_path, profile, expected_count):
+    rows = emit_matrix(tmp_path, profile)
     # A runner allocation can execute several versions, but each original
     # OS/architecture/version combination must still run exactly once.
     assert len(rows) == (6 if expected_count == 6 else 21)
@@ -93,8 +102,7 @@ def test_workflow_emits_expected_matrix(tmp_path, event, full_matrix, expected_c
 
 def test_grouped_checks_continue_after_failure(monkeypatch, capsys):
     """A failed interpreter must not skip its siblings or turn the job green."""
-    root = Path(__file__).resolve().parents[2]
-    runner = runpy.run_path(str(root / ".github/run_checks.py"))
+    runner = runpy.run_path(str(ROOT / ".github/run_checks.py"))
     monkeypatch.setenv("CI_PYTHON_VERSIONS", "3.11\n3.12\n3.13")
     monkeypatch.setenv("CI_ARCH", "arm64")
     versions = {}
@@ -114,7 +122,7 @@ def test_grouped_checks_continue_after_failure(monkeypatch, capsys):
 
     monkeypatch.setattr(subprocess, "run", run)
     monkeypatch.setattr(subprocess, "check_output", check_output)
-    monkeypatch.chdir(root)
+    monkeypatch.chdir(ROOT)
     with pytest.raises(SystemExit, match="Failed Python versions: 3.12"):
         runner["main"]()
     assert tested == ["python3.11", "python3.12", "python3.13"]

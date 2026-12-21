@@ -10,15 +10,10 @@ on:
   schedule:
     - cron: "17 2 * * 1"
   workflow_dispatch:
-    inputs:
-      full_matrix:
-        description: "Run the full Python/platform matrix"
-        type: boolean
-        default: false
 
-concurrency:
-  group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'schedule' || inputs.full_matrix == true) && 'full' || 'quick' }}
-  cancel-in-progress: true
+# Single switch for pushes, pull requests, scheduled and manual runs.
+env:
+  TEST_PROFILE: full  # full = 25 combinations; quick = 6
 
 jobs:
   prepare:
@@ -29,14 +24,13 @@ jobs:
     - name: Select test matrix
       id: matrix
       shell: python
-      env:
-        EVENT_NAME: ${{ github.event_name }}
-        FULL_MATRIX: ${{ inputs.full_matrix == true }}
       run: |
         import json
         import os
 
-        full = os.environ["EVENT_NAME"] == "schedule" or json.loads(os.environ["FULL_MATRIX"])
+        profile = os.environ["TEST_PROFILE"]
+        if profile not in ("full", "quick"):
+            raise ValueError(f"Invalid TEST_PROFILE: {profile!r}; expected full or quick")
         groups = [
             ("ubuntu-22.04", "x64", ("3.8", "3.9")),
             ("ubuntu-latest", "x64", ("3.10", "3.11", "3.12", "3.13", "3.14", "3.15")),
@@ -46,7 +40,7 @@ jobs:
         ]
         jobs = []
         for runner, arch, versions in groups:
-            if not full:
+            if profile == "quick":
                 quick = ("3.8", "3.12", "3.15") if runner.startswith("ubuntu-") and arch == "x64" else ("3.15",)
                 versions = [v for v in versions if v in quick]
             # Request just one scarce macOS ARM64 runner. setup-python accepts
@@ -61,7 +55,8 @@ jobs:
                 })
         with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
             output.write(f"matrix={json.dumps({'include': jobs})}\n")
-        print(f"{'Full' if full else 'Quick'} matrix: {len(jobs)} jobs")
+        count = sum(len(job["python-version"].splitlines()) for job in jobs)
+        print(f"{profile} matrix: {count} combinations in {len(jobs)} jobs")
 
   test:
     name: test (${{ matrix.os }}, ${{ matrix.label }}, ${{ matrix.arch }})

@@ -42,8 +42,8 @@ This directory contains example scripts demonstrating how to use the Camera Cali
 All example files in this directory are automatically validated through:
 
 1. **GitHub Actions CI/CD Pipeline**
-   - Runs six representative combinations on every push and pull request
-   - Runs all 25 combinations every Monday at 02:17 UTC on the default branch, or manually with `full_matrix` enabled
+   - Pushes, pull requests, manual runs and Monday's scheduled run (02:17 UTC on the default branch) use the same `TEST_PROFILE` in [test.yml](../.github/workflows/test.yml).
+   - `full` runs 25 Python/platform combinations in 21 jobs; `quick` runs six representative combinations.
    - Tests across multiple Python versions (3.8-3.15)
    - Tests on Ubuntu (x86_64 and ARM64), Windows (x86_64) and macOS (ARM64)
 
