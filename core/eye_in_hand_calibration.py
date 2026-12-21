@@ -1,18 +1,7 @@
-"""
-Eye-in-Hand Calibration Module
-==============================
+"""Shared eye-in-hand data model and the standard multi-axis OpenCV solver.
 
-Thin subclass of :class:`HandEyeBaseCalibrator` for the *camera on the robot
-end-effector* configuration. All shared math (method sweep, joint
-optimization, reprojection error, JSON IO) lives in the base class; this file
-only provides the eye-in-hand specific composition kernels, the domain-specific
-attribute names and a few thin compatibility wrappers.
-
-Architecture::
-
-    BaseCalibrator (images / patterns)
-    └── HandEyeBaseCalibrator (robot poses / shared algorithm / IO)
-        └── EyeInHandCalibrator (eye-in-hand specific kernels)
+EyeInHandCalibrator and ScaraEyeInHandCalibrator share the transformation
+chain, result fields, image/pose IO, serialization and visualization.
 """
 
 from typing import List, Optional, Dict, Any
@@ -23,7 +12,7 @@ import numpy as np
 from .hand_eye_base_calibration import HandEyeBaseCalibrator
 
 
-class EyeInHandCalibrator(HandEyeBaseCalibrator):
+class EyeInHandBaseCalibrator(HandEyeBaseCalibrator):
     """
     Eye-in-hand hand-eye calibration (camera mounted on the end-effector).
 
@@ -70,28 +59,6 @@ class EyeInHandCalibrator(HandEyeBaseCalibrator):
         end2cam_matrix = np.linalg.inv(primary_matrix)
         base2end_matrix = np.linalg.inv(end2base_matrix)
         return end2cam_matrix @ base2end_matrix @ secondary_matrix
-
-    def _solve_primary(self,
-                       end2base_matrices_valid: List[np.ndarray],
-                       target2cam_matrices_valid: List[np.ndarray],
-                       method: int) -> np.ndarray:
-        end2base_Rs = np.array([m[:3, :3] for m in end2base_matrices_valid])
-        end2base_ts = np.array([m[:3, 3] for m in end2base_matrices_valid])
-
-        target2cam_Rs = np.array([m[:3, :3] for m in target2cam_matrices_valid])
-        target2cam_ts = np.array([m[:3, 3] for m in target2cam_matrices_valid])
-
-        rvecs_array = np.array([cv2.Rodrigues(R)[0] for R in target2cam_Rs])
-        tvecs_array = target2cam_ts.reshape(-1, 3, 1)
-
-        cam2end_R, cam2end_t = cv2.calibrateHandEye(
-            end2base_Rs, end2base_ts, rvecs_array, tvecs_array, method=method
-        )
-
-        cam2end_4x4 = np.eye(4)
-        cam2end_4x4[:3, :3] = cam2end_R
-        cam2end_4x4[:3, 3] = cam2end_t[:, 0]
-        return cam2end_4x4
 
     def _compose_secondary_candidate(self,
                                      primary_matrix: np.ndarray,
@@ -184,3 +151,29 @@ class EyeInHandCalibrator(HandEyeBaseCalibrator):
     def is_eye_in_hand_calibrated(self) -> bool:
         """True iff calibration is complete and ``cam2end_matrix`` is set."""
         return self._is_handeye_calibrated()
+
+
+class EyeInHandCalibrator(EyeInHandBaseCalibrator):
+    """Standard eye-in-hand calibration with non-parallel rotation axes."""
+
+    def _solve_primary(self,
+                       end2base_matrices_valid: List[np.ndarray],
+                       target2cam_matrices_valid: List[np.ndarray],
+                       method: int) -> np.ndarray:
+        end2base_Rs = np.array([m[:3, :3] for m in end2base_matrices_valid])
+        end2base_ts = np.array([m[:3, 3] for m in end2base_matrices_valid])
+
+        target2cam_Rs = np.array([m[:3, :3] for m in target2cam_matrices_valid])
+        target2cam_ts = np.array([m[:3, 3] for m in target2cam_matrices_valid])
+
+        rvecs_array = np.array([cv2.Rodrigues(R)[0] for R in target2cam_Rs])
+        tvecs_array = target2cam_ts.reshape(-1, 3, 1)
+
+        cam2end_R, cam2end_t = cv2.calibrateHandEye(
+            end2base_Rs, end2base_ts, rvecs_array, tvecs_array, method=method
+        )
+
+        cam2end_4x4 = np.eye(4)
+        cam2end_4x4[:3, :3] = cam2end_R
+        cam2end_4x4[:3, 3] = cam2end_t[:, 0]
+        return cam2end_4x4

@@ -7,7 +7,9 @@
 
 class EyeInHandCalibration extends BaseCalibration {
     constructor() {
-        super('eye_in_hand');
+        super(document.body.dataset.calibrationType);
+        this.isScara = this.calibrationType === 'scara_eye_in_hand';
+        this.title = this.isScara ? 'SCARA Eye-in-Hand' : 'Eye-in-Hand';
         this.uploadedPoses = [];
         this.initializeEventListeners();
         this.initializeConsole();
@@ -31,7 +33,7 @@ class EyeInHandCalibration extends BaseCalibration {
     }
     
     getCalibrationButtonText() {
-        return 'Start Eye-in-Hand Calibration';
+        return `Start ${this.title} Calibration`;
     }
     
     getTableColumnCount() {
@@ -68,19 +70,12 @@ class EyeInHandCalibration extends BaseCalibration {
         return hasImages && posesMatch;
     }
     
-    onImagesUploaded() {
-        this.updatePosesStatus();
-    }
-    
-    onImagesChanged() {
-        this.updatePosesStatus();
-    }
-    
     onUIUpdate(hasImages, hasResults) {
         this.updatePosesStatus();
     }
     
     resetUIAfterClear() {
+        this.uploadedPoses = [];
         super.resetUIAfterClear();
         this.updatePosesStatus();
     }
@@ -182,26 +177,16 @@ class EyeInHandCalibration extends BaseCalibration {
                 if (manualSection) {
                     manualSection.style.display = e.target.value === 'manual' ? 'block' : 'none';
                 }
-                this.updateParameters();
+                document.getElementById('camera-file-section').hidden = e.target.value !== 'file';
             });
         }
-        
-        // Manual camera parameters change
-        ['fx', 'fy', 'cx', 'cy', 'distortion-coeffs'].forEach(id => {
-            const element = document.getElementById(id);
-            if (element) {
-                element.addEventListener('change', () => this.updateParameters());
-            }
-        });
-        
-        // Parameters change
-        ['chessboard-x', 'chessboard-y', 'square-size', 'handeye-method'].forEach(id => {
-            const element = document.getElementById(id);
-            if (element) {
-                element.addEventListener('change', () => this.updateParameters());
-            }
-        });
-        
+
+        // Send one complete parameter snapshot immediately before each solve.
+        for (const id of ['camera-matrix-source', 'camera-file', 'fx', 'fy', 'cx', 'cy',
+                          'distortion-coeffs', 'board-z', 'handeye-method']) {
+            document.getElementById(id)?.addEventListener('input', () => this.invalidateResults());
+        }
+
         // Buttons
         const calibrateBtn = document.getElementById('calibrate-btn');
         const downloadBtn = document.getElementById('download-btn');
@@ -275,7 +260,7 @@ class EyeInHandCalibration extends BaseCalibration {
             this.uploadedPoses = result.poses || [];
             
             this.showStatus(result.message, 'success');
-            this.onImagesUploaded();
+            this.invalidateResults();
             this.updateUI();
             this.updatePosesStatus();
             this.displayUploadedImages();
@@ -317,6 +302,7 @@ class EyeInHandCalibration extends BaseCalibration {
             // Backend returns all poses (existing + new), so just replace the array
             const allPoses = result.files || [];
             this.uploadedPoses = allPoses;
+            this.invalidateResults();
             
             this.showStatus(result.message, 'success');
             this.updateUI();
@@ -336,8 +322,15 @@ class EyeInHandCalibration extends BaseCalibration {
         }
         
         try {
-            // Reset local data
-            this.uploadedPoses = [];
+            const response = await fetch('/api/clear_poses', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({session_id: this.sessionId})
+            });
+            const result = await response.json();
+            if (!response.ok) throw Error(result.error || 'Pose removal failed');
+            this.uploadedPoses = result.poses;
+            this.invalidateResults();
             
             // Reset UI
             this.updatePosesStatus();
@@ -414,61 +407,50 @@ class EyeInHandCalibration extends BaseCalibration {
     // ========================================
     
     async updateParameters() {
-        const cameraSource = document.getElementById('camera-matrix-source')?.value || 'intrinsic';
-        
-        // Get pattern configuration from ChessboardConfig if available  
-        let patternJSON = null;
-        if (window.chessboardConfig && window.chessboardConfig.patternConfigJSON) {
-            patternJSON = window.chessboardConfig.getPatternJSON();
-        }
-        
+        const source = document.getElementById('camera-matrix-source').value;
         const parameters = {
             session_id: this.sessionId,
-            handeye_method: document.getElementById('handeye-method')?.value || 'horaud',
-            camera_matrix_source: cameraSource,
-            distortion_model: 'standard'  // Default for eye-in-hand
+            calibration_type: this.calibrationType,
+            camera_matrix_source: source,
+            pattern_json: this.chessboardConfig.getPatternJSON()
         };
-
-        // Use new JSON pattern format if available
-        if (patternJSON) {
-            parameters.pattern_json = patternJSON;
-            console.log('Using JSON pattern configuration:', patternJSON);
+        if (!parameters.pattern_json) throw Error('Select a calibration target first.');
+        if (this.isScara) {
+            parameters.board_z = document.getElementById('board-z').valueAsNumber;
+            if (!Number.isFinite(parameters.board_z)) throw Error('Enter a finite board Z in metres.');
         } else {
-            // Fallback to legacy format for backward compatibility
-            parameters.chessboard_x = parseInt(document.getElementById('chessboard-x')?.value || 11);
-            parameters.chessboard_y = parseInt(document.getElementById('chessboard-y')?.value || 8);
-            parameters.square_size = parseFloat(document.getElementById('square-size')?.value || 0.02);
-            console.log('Using legacy parameter format');
+            parameters.handeye_method = document.getElementById('handeye-method').value;
         }
-        
-        // Add manual camera parameters if selected
-        if (cameraSource === 'manual') {
-            parameters.fx = parseFloat(document.getElementById('fx')?.value || 800);
-            parameters.fy = parseFloat(document.getElementById('fy')?.value || 800);
-            parameters.cx = parseFloat(document.getElementById('cx')?.value || 320);
-            parameters.cy = parseFloat(document.getElementById('cy')?.value || 240);
-            
-            const distCoeffsStr = document.getElementById('distortion-coeffs')?.value || '0,0,0,0,0';
-            parameters.distortion_coefficients = distCoeffsStr.split(',').map(x => parseFloat(x.trim()));
-        }
-
-        try {
-            const response = await fetch('/api/set_parameters', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(parameters)  // Send parameters at root level
-            });
-            
-            const result = await response.json();
-            if (result.error) {
-                this.showStatus(`Parameter error: ${result.error}`, 'error');
+        if (source === 'file') {
+            const file = document.getElementById('camera-file').files[0];
+            if (!file) throw Error('Choose an intrinsic calibration JSON file.');
+            const data = JSON.parse(await file.text());
+            if (!data.camera_matrix || !data.distortion_coefficients) {
+                throw Error('Expected camera_matrix and distortion_coefficients in the intrinsic JSON.');
             }
-            
-        } catch (error) {
-            this.showStatus(`Parameter update failed: ${error.message}`, 'error');
+            parameters.camera_matrix = data.camera_matrix;
+            parameters.distortion_coefficients = data.distortion_coefficients;
+            if (data.image_size) parameters.image_size = data.image_size;
+        } else if (source === 'manual') {
+            for (const id of ['fx', 'fy', 'cx', 'cy']) {
+                parameters[id] = document.getElementById(id).valueAsNumber;
+                if (!Number.isFinite(parameters[id])) throw Error(`Enter a valid ${id}.`);
+            }
+            parameters.distortion_coefficients = document.getElementById('distortion-coeffs')
+                .value.split(',').map(v => v.trim() === '' ? NaN : Number(v));
+            if (!parameters.distortion_coefficients.every(Number.isFinite)) {
+                throw Error('Enter numeric distortion coefficients separated by commas.');
+            }
         }
+        const response = await fetch('/api/set_parameters', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parameters)
+        });
+        const result = await response.json();
+        if (!response.ok || result.error) throw Error(result.error || 'Invalid parameters.');
     }
-    
+
     // ========================================
     // Calibration Process
     // ========================================
@@ -492,7 +474,9 @@ class EyeInHandCalibration extends BaseCalibration {
         }
         
         try {
-            this.showStatus(`Starting eye-in-hand calibration with ${selectedIndices.length} selected images...`, 'info');
+            this.invalidateResults();
+            const version = this.inputVersion;
+            this.showStatus(`Starting ${this.title} calibration with ${selectedIndices.length} selected images...`, 'info');
             const calibrateBtn = document.getElementById('calibrate-btn');
             if (calibrateBtn) calibrateBtn.disabled = true;
             
@@ -508,7 +492,7 @@ class EyeInHandCalibration extends BaseCalibration {
                 headers: { 'Content-Type': 'application/json' },
                 body: JSON.stringify({
                     session_id: this.sessionId,
-                    calibration_type: 'eye_in_hand',
+                    calibration_type: this.calibrationType,
                     selected_indices: selectedIndices
                 })
             });
@@ -525,6 +509,7 @@ class EyeInHandCalibration extends BaseCalibration {
             // Stop console polling after successful calibration
             this.stopConsolePolling();
             
+            if (version !== this.inputVersion) throw Error('Inputs changed. Recalibrate with the current selection.');
             this.calibrationResults = result;
             this.showStatus(result.message, 'success');
             this.displayResults();
@@ -556,6 +541,16 @@ class EyeInHandCalibration extends BaseCalibration {
             const handeyeTransform = this.calibrationResults.handeye_transform;
             this.updateMetricDisplay('handeye-transform-display', `<pre>${this.formatMatrix(handeyeTransform)}</pre>`);
             
+            this.updateMetricDisplay('target-transform-display',
+                `<pre>${this.formatMatrix(this.calibrationResults.target2base_matrix)}</pre>`);
+            if (this.isScara) {
+                document.getElementById('board-z-display').textContent =
+                    `Fixed board Z: ${this.calibrationResults.board_z} m (base frame)`;
+            }
+            const report = document.getElementById('report-link');
+            report.href = this.calibrationResults.report_url;
+            report.hidden = false;
+
             // Rotation matrix (top-left 3x3 of transformation matrix)
             const rotationMatrix = handeyeTransform.slice(0, 3).map(row => row.slice(0, 3));
             this.updateMetricDisplay('rotation-matrix-display', `<pre>${this.format3x3Matrix(rotationMatrix)}</pre>`);
@@ -573,7 +568,8 @@ class EyeInHandCalibration extends BaseCalibration {
             // Update progress info
             const progressInfo = document.getElementById('progress-info');
             if (progressInfo) {
-                progressInfo.innerHTML = `✅ Eye-in-hand calibration complete with ${this.uploadedImages.length} images`;
+                progressInfo.style.display = 'block';
+                progressInfo.textContent = `${this.title}: ${this.calibrationResults.images_used} of ${this.calibrationResults.selected_indices.length} selected poses used`;
             }
         }
         
@@ -595,7 +591,7 @@ class EyeInHandCalibration extends BaseCalibration {
         if (matrix.length === 4 && Array.isArray(matrix[0])) {
             // Already in 4x4 format
             return matrix.map(row => 
-                '[' + row.map(val => val.toFixed(4).padStart(10)).join('  ') + ']'
+                '[' + row.map(val => val.toFixed(4).padStart(7)).join(' ') + ']'
             ).join('\n');
         } else if (matrix.length === 16) {
             // Flat array - convert to 4x4
@@ -611,7 +607,7 @@ class EyeInHandCalibration extends BaseCalibration {
     
     format3x3Matrix(matrix) {
         return matrix.map(row => 
-            '[' + row.map(val => val.toFixed(4).padStart(10)).join('  ') + ']'
+            '[' + row.map(val => val.toFixed(4).padStart(7)).join(' ') + ']'
         ).join('\n');
     }
     
@@ -622,108 +618,43 @@ class EyeInHandCalibration extends BaseCalibration {
         
         try {
             // Fetch detailed results with visualization images
-            const response = await fetch(`/api/get_results/${this.sessionId}`);
+            const run = this.calibrationResults.report_id;
+            const response = await fetch(`/api/get_results/${this.sessionId}?report_id=${encodeURIComponent(run)}`);
             const detailResults = await response.json();
+            if (run !== this.calibrationResults?.report_id || run !== detailResults.report_id) return;
             
             if (!response.ok) {
                 console.error('❌ Failed to fetch visualization images:', detailResults.error);
                 return;
             }
             
-            const visualizationImages = detailResults.visualization_images || [];
-            console.log(`📊 Received ${visualizationImages.length} visualization images`);
-            
-            // Create lookup maps by image index and type
-            const imagesByType = {
-                'corner_detection': {},
-                'undistorted_axes': {},
-                'reprojection': {}
-            };
-            
-            visualizationImages.forEach(img => {
-                if (!imagesByType[img.type]) {
-                    imagesByType[img.type] = {};
-                }
-                // Extract the index from the image name (e.g., "image_000.jpg" -> "000")
-                const match = img.name.match(/image_(\d+)\.jpg/);
-                if (match) {
-                    const imageIndex = parseInt(match[1], 10); // Convert "000" to 0, "001" to 1, etc.
-                    imagesByType[img.type][imageIndex] = img;
-                    console.log(`📷 Mapped ${img.type}: index ${imageIndex} -> ${img.name}`);
-                }
-            });
-            
+            const byIndex = new Map(detailResults.visualization_images.map(
+                img => [`${img.type}:${img.index}`, img]
+            ));
             this.uploadedImages.forEach((file, index) => {
-                const originalName = file.name;
-                console.log(`🔍 Looking for images for ${originalName} (index ${index})`);
-                
-                // Update corner detection column
-                const cornerCell = document.getElementById(`corner-cell-${index}`);
-                if (cornerCell) {
-                    const cornerImage = imagesByType.corner_detection[index]; // Use index instead of filename
-                    if (cornerImage && cornerImage.data) {
-                        cornerCell.innerHTML = `
-                            <div class="comparison-image-container">
-                                <img src="${cornerImage.data}" alt="Corners ${index + 1}" class="comparison-image" loading="lazy" onclick="eyeInHandCalib.openModal('${cornerImage.data}', 'Corner Detection ${index + 1}')">
-                            </div>
-                        `;
-                        console.log(`✅ Updated corner detection for ${originalName} at index ${index}`);
-                    } else {
-                        cornerCell.innerHTML = `
-                            <div style="color: #dc3545; padding: 2rem;">
-                                <div style="font-size: 2rem;">❌</div>
-                                <div>No corner detection image</div>
-                            </div>
-                        `;
-                        console.log(`❌ No corner detection image for index ${index} (${originalName})`);
+                for (const [column, kind] of [['corner', 'corner_detection'],
+                        ['undistorted', 'undistorted_axes'], ['reprojected', 'reprojection']]) {
+                    const cell = document.getElementById(`${column}-cell-${index}`);
+                    if (!cell) continue;
+                    const item = byIndex.get(`${kind}:${index}`);
+                    if (!item) {
+                        cell.textContent = detailResults.selected_indices.includes(index)
+                            ? 'Not detected' : 'Not selected';
+                        continue;
                     }
-                }
-                
-                // Update undistorted column
-                const undistortedCell = document.getElementById(`undistorted-cell-${index}`);
-                if (undistortedCell) {
-                    const undistortedImage = imagesByType.undistorted_axes[index]; // Use index instead of filename
-                    if (undistortedImage && undistortedImage.data) {
-                        undistortedCell.innerHTML = `
-                            <div class="comparison-image-container">
-                                <img src="${undistortedImage.data}" alt="Undistorted ${index + 1}" class="comparison-image" loading="lazy" onclick="eyeInHandCalib.openModal('${undistortedImage.data}', 'Undistorted Axes ${index + 1}')">
-                            </div>
-                        `;
-                        console.log(`✅ Updated undistorted axes for ${originalName} at index ${index}`);
-                    } else {
-                        undistortedCell.innerHTML = `
-                            <div style="color: #666; padding: 2rem;">
-                                <div style="font-size: 2rem;">⚠️</div>
-                                <div>Undistortion failed</div>
-                            </div>
-                        `;
-                        console.log(`❌ No undistorted axes image for index ${index} (${originalName})`);
-                    }
-                }
-                
-                // Update reprojected column
-                const reprojectedCell = document.getElementById(`reprojected-cell-${index}`);
-                if (reprojectedCell) {
-                    const reprojectedImage = imagesByType.reprojection[index]; // Use index instead of filename
-                    if (reprojectedImage && reprojectedImage.data) {
-                        reprojectedCell.innerHTML = `
-                            <div class="comparison-image-container">
-                                <img src="${reprojectedImage.data}" alt="Reprojected ${index + 1}" class="comparison-image" loading="lazy" onclick="eyeInHandCalib.openModal('${reprojectedImage.data}', 'Reprojection Error ${index + 1}')">
-                            </div>
-                        `;
-                        console.log(`✅ Updated reprojection for ${originalName} at index ${index}`);
-                    } else {
-                        reprojectedCell.innerHTML = `
-                            <div style="color: #666; padding: 2rem;">
-                                <div style="font-size: 2rem;">⚠️</div>
-                                <div>Reprojection failed</div>
-                            </div>
-                        `;
-                        console.log(`❌ No reprojection image for index ${index} (${originalName})`);
-                    }
+                    const image = new Image();
+                    image.src = item.data;
+                    image.alt = item.name;
+                    image.loading = 'lazy';
+                    image.className = 'comparison-image';
+                    image.onclick = () => this.openModal(item.data, item.name);
+                    const container = document.createElement('div');
+                    container.className = 'comparison-image-container';
+                    container.append(image);
+                    cell.replaceChildren(container);
                 }
             });
-            
+
             console.log('✅ Image table update completed');
             
         } catch (error) {
@@ -742,7 +673,7 @@ class EyeInHandCalibration extends BaseCalibration {
         // Add initial message to console
         const consoleOutput = document.getElementById('console-output');
         if (consoleOutput) {
-            consoleOutput.textContent = 'Console initialized. Ready for eye-in-hand calibration...\n';
+            consoleOutput.textContent = `Console initialized. Ready for ${this.title} calibration...\n`;
         }
         
         // Set up console controls

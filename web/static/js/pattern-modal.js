@@ -181,7 +181,9 @@ class PatternSelectionModal {
             console.log(`✅ Keeping current pattern selection: ${defaultPatternId}`);
             // Pattern hasn't changed, but we still need to generate the form and enable apply button
             this.selectedPattern = defaultPatternId;
-            this.generateParameterForm(); // Generate form even if pattern didn't change
+            this.generateParameterForm();
+            const saved = window.chessboardConfig?.patternConfigJSON || this.selectedConfig;
+            if (saved?.pattern_id === defaultPatternId) this.populateParameterForm(saved.parameters);
             const applyBtn = document.querySelector('.btn-apply-config');
             if (applyBtn) {
                 applyBtn.disabled = false;
@@ -451,6 +453,21 @@ class PatternSelectionModal {
         const container = document.getElementById('pattern-config-container');
         const inputs = container.querySelectorAll('input, select');
 
+        if (this.selectedPattern === 'halcon_board') {
+            const ratio = container.querySelector('[name=diameter_ratio]');
+            ratio.setCustomValidity(ratio.valueAsNumber > 0 && ratio.valueAsNumber < 1
+                ? '' : 'Diameter ratio must be strictly between 0 and 1.');
+            const invalid = Array.from(inputs).find(field => !field.validity.valid);
+            document.querySelector('.btn-apply-config').disabled = !!invalid;
+            if (invalid) {
+                document.getElementById('pattern-preview-container').textContent = invalid.validationMessage;
+                document.getElementById('pattern-info-display').textContent = '';
+                document.getElementById('download-pattern-btn').disabled = true;
+                document.getElementById('download-json-btn').disabled = true;
+                return null;
+            }
+        }
+
         inputs.forEach(input => {
             if (input.name) {
                 let value = input.value;
@@ -480,6 +497,7 @@ class PatternSelectionModal {
      * Update pattern preview
      */
     async updatePreview() {
+        const request = this.previewRequest = Symbol();
         const configuration = this.getCurrentConfiguration();
         if (!configuration) return;
 
@@ -511,7 +529,9 @@ class PatternSelectionModal {
 
             if (response.ok) {
                 const blob = await response.blob();
-                const imageUrl = URL.createObjectURL(blob);
+                if (request !== this.previewRequest) return;
+                if (this.previewUrl) URL.revokeObjectURL(this.previewUrl);
+                const imageUrl = this.previewUrl = URL.createObjectURL(blob);
                 
                 previewContainer.innerHTML = `
                     <img src="${imageUrl}" 
@@ -551,6 +571,7 @@ class PatternSelectionModal {
                 throw new Error('Failed to generate preview');
             }
         } catch (error) {
+            if (request !== this.previewRequest) return;
             console.error('❌ Preview update failed:', error);
             previewContainer.innerHTML = `
                 <div class="text-center text-danger p-3">
@@ -908,6 +929,9 @@ class PatternSelectionModal {
     populateParameterForm(parameters) {
         console.log('📝 Populating form with parameters:', parameters);
 
+        if (this.selectedPattern === 'halcon_board') {
+            parameters = ChessboardConfig.halconParameters(parameters);
+        }
         for (const [key, value] of Object.entries(parameters)) {
             const input = document.querySelector(`#pattern-config-container input[name="${key}"], #pattern-config-container select[name="${key}"]`);
             if (input) {

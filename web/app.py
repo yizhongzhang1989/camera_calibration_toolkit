@@ -8,9 +8,11 @@ and result visualization.
 """
 
 import os
+from functools import wraps
+from threading import Lock
 import json
 import shutil
-from flask import Flask, render_template, request, jsonify, send_file, url_for
+from flask import Flask, render_template, request, jsonify, send_file, send_from_directory, url_for
 from werkzeug.utils import secure_filename
 import numpy as np
 import cv2
@@ -21,11 +23,12 @@ import base64
 import sys
 
 # Import core calibration modules
-import sys
 sys.path.append(os.path.dirname(os.path.dirname(__file__)))
 from core.intrinsic_calibration import IntrinsicCalibrator
+from core.utils import end2base_from_json
 from core.calibration_patterns import create_pattern_from_json, get_pattern_type_configurations
-from core.eye_in_hand_calibration import EyeInHandCalibrator
+from core.calibration_factory import create_calibrator
+from core.scara_eye_in_hand_calibration import ScaraEyeInHandCalibrator
 
 
 app = Flask(__name__)
@@ -140,7 +143,12 @@ def intrinsic_calibration():
 @app.route('/eye_in_hand')
 def eye_in_hand_calibration():
     """Eye-in-hand calibration interface."""
-    return render_template('eye_in_hand.html')
+    return render_template('eye_in_hand.html', calibration_type='eye_in_hand')
+
+
+@app.route('/scara_eye_in_hand')
+def scara_eye_in_hand_calibration():
+    return render_template('eye_in_hand.html', calibration_type='scara_eye_in_hand')
 
 
 @app.route('/api/console/<session_id>')
@@ -206,237 +214,168 @@ def get_default_pattern_config():
         return jsonify({'success': False, 'error': str(e)}), 500
 
 
-@app.route('/api/upload_images', methods=['POST'])
-def upload_images():
-    """Upload calibration images."""
+def _session_write(view):
+    """Do not allow uploads, deletion or another solve to race a running fit."""
+    @wraps(view)
+    def guarded(*args, **kwargs):
+        data = request.get_json(silent=True) if request.is_json else request.form
+        if not isinstance(data, dict):
+            return jsonify(error="Expected a form or JSON object"), 400
+        session_id = kwargs.get("session_id", data.get("session_id", "default"))
+        if not isinstance(session_id, str) or not session_id or secure_filename(session_id) != session_id:
+            return jsonify(error="Invalid session ID"), 400
+        session = session_data.setdefault(session_id, {})
+        lock = session.setdefault("write_lock", Lock())
+        if not lock.acquire(blocking=False):
+            return jsonify(error="Session busy; wait for the current operation"), 409
+        try:
+            return view(*args, **kwargs)
+        finally:
+            lock.release()
+    return guarded
+
+
+def _stem(name):
+    return os.path.splitext(name)[0]
+
+
+def _pose_matrix(data, filename):
     try:
-        session_id = request.form.get('session_id', 'default')
-        calibration_type = request.form.get('calibration_type', 'eye_in_hand')
-        
-        if 'files' not in request.files:
-            return jsonify({'error': 'No files provided'}), 400
-        
-        files = request.files.getlist('files')
-        if not files or all(file.filename == '' for file in files):
-            return jsonify({'error': 'No files selected'}), 400
-        
-        session_folder = get_session_folder(session_id)
-        images_folder = os.path.join(session_folder, 'images')
-        os.makedirs(images_folder, exist_ok=True)
-        
-        uploaded_files = []
-        for file in files:
-            if file and allowed_file(file.filename):
-                filename = secure_filename(file.filename)
-                file_path = os.path.join(images_folder, filename)
-                file.save(file_path)
-                uploaded_files.append({
-                    'name': filename,
-                    'path': file_path,
-                    'url': url_for('get_image', session_id=session_id, filename=filename)
-                })
-        
-        # Update session data
-        if session_id not in session_data:
-            session_data[session_id] = {}
-        
-        # Append new images to existing ones (if any)
-        existing_images = session_data[session_id].get('images', [])
-        all_images = existing_images + uploaded_files
-        
-        session_data[session_id]['images'] = all_images
-        session_data[session_id]['calibration_type'] = calibration_type
-        
-        return jsonify({
-            'message': f'Successfully uploaded {len(uploaded_files)} new images. Total: {len(all_images)} images',
-            'files': all_images
-        })
-        
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+        return end2base_from_json(data)
+    except (ValueError, TypeError, OverflowError) as exc:
+        raise ValueError(f"Invalid pose in {filename}: {exc}") from exc
+
+
+def _uploaded_files(extensions):
+    files = {}
+    for upload in request.files.getlist("files"):
+        if not upload or not allowed_file(upload.filename, extensions):
+            continue
+        name = secure_filename(upload.filename)
+        stem = _stem(name)
+        if not stem or not allowed_file(name, extensions) or stem in files:
+            raise ValueError("Each file needs a unique base name")
+        if extensions == ALLOWED_POSE_EXTENSIONS:
+            _pose_matrix(json.load(upload.stream), name)
+            upload.stream.seek(0)
+        files[stem] = (name, upload)
+    if not files:
+        raise ValueError("No matching files selected")
+    return files
+
+
+def _save_uploads(session_id, group, files):
+    directory = os.path.join(get_session_folder(session_id), group)
+    os.makedirs(directory, exist_ok=True)
+    records = []
+    for name, upload in files:
+        path = os.path.join(directory, name)
+        upload.save(path)
+        record = dict(name=name, path=path)
+        if group == "images":
+            record["url"] = url_for("get_image", session_id=session_id, filename=name,
+                                    version=os.stat(path).st_mtime_ns)
+        records.append(record)
+    return records
+
+
+def _upload(group):
+    session_id = request.form.get("session_id", "default")
+    session = session_data[session_id]
+    try:
+        images = _uploaded_files(ALLOWED_EXTENSIONS) if group != "poses" else {}
+        poses = _uploaded_files(ALLOWED_POSE_EXTENSIONS) if group != "images" else {}
+        if group == "paired" and images.keys() != poses.keys():
+            raise ValueError("Each image needs a pose JSON with the same base name")
+        if any(_stem(item["name"]) in images for item in session.get("images", [])):
+            raise ValueError("Remove the existing image before uploading a replacement")
+        if group == "paired" and any(_stem(item["name"]) in poses for item in session.get("poses", [])):
+            raise ValueError("Remove the existing pose before uploading a replacement")
+    except (TypeError, ValueError) as exc:
+        return jsonify(error=str(exc)), 400
+
+    # Validate the whole batch before overwriting any existing pose files.
+    session.pop("results", None)
+    if images:
+        records = _save_uploads(session_id, "images", images.values())
+        session.setdefault("images", []).extend(records)
+        session["calibration_type"] = request.form.get("calibration_type", "eye_in_hand")
+    if poses:
+        ordered = [poses[key] for key in images] if images else poses.values()
+        records = _save_uploads(session_id, "poses", ordered)
+        if group == "poses":
+            session["poses"] = records
+        else:
+            session.setdefault("poses", []).extend(records)
+    if group == "paired":
+        return jsonify(message=f"Successfully uploaded {len(images)} image-pose pairs",
+                       images=session["images"], poses=session["poses"])
+    return jsonify(message=f"Successfully uploaded {len(records)} {group}", files=session[group])
+
+
+@app.route('/api/upload_images', methods=['POST'])
+@_session_write
+def upload_images():
+    return _upload("images")
 
 
 @app.route('/api/upload_paired_files', methods=['POST'])
+@_session_write
 def upload_paired_files():
-    """Upload image and JSON files together, ensuring each image has a corresponding JSON file."""
-    try:
-        session_id = request.form.get('session_id', 'default')
-        calibration_type = request.form.get('calibration_type', 'eye_in_hand')
-        
-        if 'files' not in request.files:
-            return jsonify({'error': 'No files provided'}), 400
-        
-        files = request.files.getlist('files')
-        if not files or all(file.filename == '' for file in files):
-            return jsonify({'error': 'No files selected'}), 400
-        
-        session_folder = get_session_folder(session_id)
-        images_folder = os.path.join(session_folder, 'images')
-        poses_folder = os.path.join(session_folder, 'poses')
-        os.makedirs(images_folder, exist_ok=True)
-        os.makedirs(poses_folder, exist_ok=True)
-        
-        # Separate image and JSON files
-        image_files = []
-        json_files = []
-        
-        for file in files:
-            if file and allowed_file(file.filename):
-                image_files.append(file)
-            elif file and allowed_file(file.filename, ALLOWED_POSE_EXTENSIONS):
-                json_files.append(file)
-        
-        # Validate pairing - each image should have a corresponding JSON file
-        image_base_names = {os.path.splitext(secure_filename(f.filename))[0] for f in image_files}
-        json_base_names = {os.path.splitext(secure_filename(f.filename))[0] for f in json_files}
-        
-        missing_json = image_base_names - json_base_names
-        missing_images = json_base_names - image_base_names
-        
-        if missing_json:
-            return jsonify({
-                'error': f'Missing JSON files for images: {", ".join(missing_json)}.jpg (expected: {", ".join(missing_json)}.json)'
-            }), 400
-        
-        if missing_images:
-            return jsonify({
-                'error': f'Missing image files for JSON: {", ".join(missing_images)}.json (expected: {", ".join(missing_images)}.jpg)'
-            }), 400
-        
-        # Process paired files
-        uploaded_images = []
-        uploaded_poses = []
-        
-        for image_file in image_files:
-            image_filename = secure_filename(image_file.filename)
-            base_name = os.path.splitext(image_filename)[0]
-            
-            # Find corresponding JSON file
-            json_file = next((f for f in json_files if os.path.splitext(secure_filename(f.filename))[0] == base_name), None)
-            
-            if json_file:
-                # Save image
-                image_path = os.path.join(images_folder, image_filename)
-                image_file.save(image_path)
-                
-                # Save and validate JSON
-                json_filename = secure_filename(json_file.filename)
-                json_path = os.path.join(poses_folder, json_filename)
-                json_file.save(json_path)
-                
-                # Validate JSON format
-                try:
-                    with open(json_path, 'r') as f:
-                        pose_data = json.load(f)
-                    
-                    # Check for required 'end2base' key
-                    if 'end2base' not in pose_data:
-                        os.remove(image_path)
-                        os.remove(json_path)
-                        return jsonify({'error': f'JSON file {json_filename} missing required "end2base" key'}), 400
-                    
-                    uploaded_images.append({
-                        'name': image_filename,
-                        'path': image_path,
-                        'url': url_for('get_image', session_id=session_id, filename=image_filename)
-                    })
-                    
-                    uploaded_poses.append({
-                        'name': json_filename,
-                        'path': json_path
-                    })
-                    
-                except json.JSONDecodeError:
-                    os.remove(image_path)
-                    os.remove(json_path)
-                    return jsonify({'error': f'Invalid JSON format in {json_filename}'}), 400
-        
-        # Update session data
-        if session_id not in session_data:
-            session_data[session_id] = {}
-        
-        # Append new files to existing ones (if any)
-        existing_images = session_data[session_id].get('images', [])
-        existing_poses = session_data[session_id].get('poses', [])
-        
-        all_images = existing_images + uploaded_images
-        all_poses = existing_poses + uploaded_poses
-        
-        session_data[session_id]['images'] = all_images
-        session_data[session_id]['poses'] = all_poses
-        session_data[session_id]['calibration_type'] = calibration_type
-        
-        print(f"📁 DEBUG: Upload completed for session {session_id}")
-        print(f"📁 DEBUG: Session now has {len(all_images)} images and {len(all_poses)} poses")
-        print(f"📁 DEBUG: Session keys after upload: {list(session_data[session_id].keys())}")
-        
-        return jsonify({
-            'message': f'Successfully uploaded {len(uploaded_images)} paired image-pose files. Total: {len(all_images)} images with poses',
-            'images': all_images,
-            'poses': all_poses
-        })
-        
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    return _upload("paired")
 
 
 @app.route('/api/upload_poses', methods=['POST'])
+@_session_write
 def upload_poses():
-    """Upload robot pose files for eye-in-hand calibration."""
-    try:
-        session_id = request.form.get('session_id', 'default')
-        
-        if 'files' not in request.files:
-            return jsonify({'error': 'No pose files provided'}), 400
-        
-        files = request.files.getlist('files')
-        if not files or all(file.filename == '' for file in files):
-            return jsonify({'error': 'No pose files selected'}), 400
-        
-        session_folder = get_session_folder(session_id)
-        poses_folder = os.path.join(session_folder, 'poses')
-        os.makedirs(poses_folder, exist_ok=True)
-        
-        uploaded_poses = []
-        for file in files:
-            if file and allowed_file(file.filename, ALLOWED_POSE_EXTENSIONS):
-                filename = secure_filename(file.filename)
-                file_path = os.path.join(poses_folder, filename)
-                file.save(file_path)
-                
-                # Validate JSON format
-                try:
-                    with open(file_path, 'r') as f:
-                        pose_data = json.load(f)
-                    uploaded_poses.append({
-                        'name': filename,
-                        'path': file_path
-                    })
-                except json.JSONDecodeError:
-                    os.remove(file_path)  # Remove invalid file
-                    return jsonify({'error': f'Invalid JSON format in {filename}'}), 400
-        
-        # Update session data
-        if session_id not in session_data:
-            session_data[session_id] = {}
-        session_data[session_id]['poses'] = uploaded_poses
-        
-        return jsonify({
-            'message': f'Successfully uploaded {len(uploaded_poses)} pose files',
-            'files': uploaded_poses
-        })
-        
-    except Exception as e:
-        return jsonify({'error': str(e)}), 500
+    return _upload("poses")
+
+
+@app.route('/api/remove_image', methods=['POST'])
+@_session_write
+def remove_image():
+    """Remove exactly one uploaded image and any matching pose; never trust a client path."""
+    data = request.get_json()
+    session = session_data[data.get("session_id", "default")]
+    name = data.get("name")
+    if not any(item["name"] == name for item in session.get("images", [])):
+        return jsonify(error="Image not found"), 404
+    session.pop("results", None)
+    for group in ("images", "poses"):
+        keep = []
+        for item in session.get(group, []):
+            if _stem(item["name"]) == _stem(name):
+                os.remove(item["path"])
+            else:
+                keep.append(item)
+        session[group] = keep
+    return jsonify(images=session["images"], poses=session["poses"])
+
+
+@app.route('/api/clear_poses', methods=['POST'])
+@_session_write
+def clear_poses():
+    session_id = request.get_json().get("session_id", "default")
+    session = session_data[session_id]
+    session.pop("results", None)
+    folder = os.path.join(UPLOAD_FOLDER, session_id, "poses")
+    if os.path.isdir(folder):
+        shutil.rmtree(folder)
+    session["poses"] = []
+    return jsonify(poses=[])
 
 
 @app.route('/api/set_parameters', methods=['POST'])
+@_session_write
 def set_parameters():
     """Set calibration parameters."""
     try:
         data = request.get_json()
         session_id = data.get('session_id', 'default')
         
+        session = session_data[session_id]
+        session.pop("results", None)
+        session.pop("parameters", None)
         # Extract parameters - modern JSON pattern format only
         parameters = {}
         
@@ -465,6 +404,15 @@ def set_parameters():
         
         parameters['distortion_model'] = data.get('distortion_model', 'standard')
         
+        for key in ("camera_matrix", "image_size"):
+            if key in data:
+                parameters[key] = data[key]
+        if "board_z" in data:
+            try:
+                parameters["board_z"] = ScaraEyeInHandCalibrator.validate_board_z(data["board_z"])
+            except ValueError as exc:
+                return jsonify(error=str(exc)), 400
+
         # Add eye-in-hand specific parameters
         if data.get('handeye_method'):
             parameters['handeye_method'] = data.get('handeye_method')
@@ -489,22 +437,141 @@ def set_parameters():
             if parameters[param] is None:
                 return jsonify({'error': f'Missing parameter: {param}'}), 400
         
-        # Update session data
-        if session_id not in session_data:
-            session_data[session_id] = {}
-        session_data[session_id]['parameters'] = parameters
-        
-        print(f"⚙️ DEBUG: Parameters set for session {session_id}")
-        print(f"⚙️ DEBUG: Parameter keys: {list(parameters.keys())}")
-        print(f"⚙️ DEBUG: Session keys after parameters: {list(session_data[session_id].keys())}")
-        
+        session["parameters"] = parameters
         return jsonify({'message': 'Parameters set successfully'})
         
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
 
+def _handeye_poses(image_paths, poses):
+    """Pair selected images by stem, independent of upload or filesystem order."""
+    by_name = {}
+    for pose in poses:
+        stem = os.path.splitext(pose["name"])[0]
+        if stem in by_name:
+            raise ValueError(f"Duplicate pose for {stem}")
+        by_name[stem] = pose["path"]
+    if len({os.path.splitext(os.path.basename(path))[0] for path in image_paths}) != len(image_paths):
+        raise ValueError("Selected images must have unique base names")
+    matrices = []
+    for path in image_paths:
+        stem = os.path.splitext(os.path.basename(path))[0]
+        if stem not in by_name:
+            raise ValueError(f"Missing pose for {stem}")
+        with open(by_name[stem], encoding="utf-8") as stream:
+            data = json.load(stream)
+        matrices.append(_pose_matrix(data, os.path.basename(by_name[stem])))
+    return matrices
+
+
+def _handeye_intrinsics(parameters, image_paths, pattern, scara):
+    source = parameters.get("camera_matrix_source", "intrinsic")
+    if "camera_matrix" in parameters:
+        matrix = parameters["camera_matrix"]
+    elif source == "manual":
+        fx, fy, cx, cy = (parameters[k] for k in ("fx", "fy", "cx", "cy"))
+        matrix = [[fx, 0, cx], [0, fy, cy], [0, 0, 1]]
+    elif source == "intrinsic" and not scara:
+        model = IntrinsicCalibrator(image_paths=image_paths, calibration_pattern=pattern)
+        if not model.calibrate(verbose=True):
+            raise ValueError("Intrinsic calibration failed")
+        return model.get_camera_matrix(), model.get_distortion_coefficients().flatten()
+    else:
+        raise ValueError("SCARA needs fixed camera intrinsics. Import calibration_data.json or enter values.")
+    k = np.asarray(matrix, dtype=float)
+    d = np.asarray(parameters.get("distortion_coefficients", [0] * 5), dtype=float)
+    if (k.shape != (3, 3) or not np.isfinite(k).all() or min(k[0, 0], k[1, 1]) <= 0
+            or not np.allclose(k[2], [0, 0, 1]) or d.size not in (4, 5, 8, 12, 14)
+            or not np.isfinite(d).all() or d.ndim > 2 or (d.ndim == 2 and 1 not in d.shape)):
+        raise ValueError("Invalid fixed camera matrix or distortion coefficients")
+    return k, d.flatten()
+
+
+def _generate_report(model):
+    folder = tempfile.mkdtemp(prefix="calibration-", dir=RESULTS_FOLDER)
+    try:
+        report = model.generate_calibration_report(folder, verbose=True)
+        if not report:
+            raise RuntimeError("Could not generate calibration report")
+        return report
+    except Exception:
+        shutil.rmtree(folder, ignore_errors=True)
+        raise
+
+
+def _publish_report(session_id, session, report, results):
+    """Publish only completed runs. History stays addressable until session clear."""
+    folder = os.path.dirname(report["html_report"])
+    report_id = os.path.basename(folder)
+    results.update(
+        report_id=report_id,
+        report_url=url_for("calibration_report", session_id=session_id, report_id=report_id,
+                           filename="calibration_report.html"),
+    )
+    response = jsonify(results)
+    session.setdefault("reports", {})[report_id] = folder
+    session["results"] = results
+    return response
+
+
+def _calibrate_handeye(session_id, session, mode, image_paths, indices):
+    params = session["parameters"]
+    scara = mode == "scara_eye_in_hand"
+    poses = _handeye_poses(image_paths, session.get("poses", []))
+    pattern = create_pattern_from_json(params["pattern_json"])
+    k, d = _handeye_intrinsics(params, image_paths, pattern, scara)
+    options = {"board_z": params.get("board_z", 0.0)} if scara else {}
+    model = create_calibrator(mode, image_paths=image_paths, end2base_matrices=poses,
+                              calibration_pattern=pattern, camera_matrix=k,
+                              distortion_coefficients=d, **options)
+    size = tuple(params.get("image_size", model.image_size))
+    if any(image.shape[:2][::-1] != size for image in model.images):
+        raise ValueError("Images must match the intrinsic calibration resolution")
+    result = model.calibrate(verbose=True)
+    if result is None:
+        raise ValueError("Hand-eye calibration failed. Check pose diversity and target detection.")
+
+    report = _generate_report(model)
+
+    def files(category):
+        return [f"{category}/{model.filename_manager.get_unique_filename(i)}.jpg"
+                for i in range(len(indices))]
+
+    rms = float(result["rms_error"])
+    results = {
+        "message": f"Calibration completed. RMS error: {rms:.4f} pixels",
+        "success": True,
+        "calibration_type": mode,
+        "session_id": session_id,
+        "selected_indices": indices,
+        "images_used": sum(b is not None for b in model.target2cam_matrices),
+        "rms_error": rms,
+        "reprojection_error": rms,
+        "handeye_transform": result["cam2end_matrix"].tolist(),
+        "cam2end_matrix": result["cam2end_matrix"].tolist(),
+        "target2base_matrix": result["target2base_matrix"].tolist(),
+        "camera_matrix": k.tolist(),
+        "distortion_coefficients": d.tolist(),
+        "corner_detection_images": files("pattern_detection"),
+        "undistorted_images": files("undistorted"),
+        "reprojection_images": files("reprojection"),
+    }
+    if scara:
+        results.update(board_z=result["board_z"], scara=result["scara"])
+    return _publish_report(session_id, session, report, results)
+
+
+@app.route('/api/reports/<session_id>/<report_id>/<path:filename>')
+def calibration_report(session_id, report_id, filename):
+    folder = session_data.get(session_id, {}).get("reports", {}).get(report_id)
+    if not folder:
+        return jsonify(error="Unknown calibration report"), 404
+    return send_from_directory(folder, filename)
+
+
 @app.route('/api/calibrate', methods=['POST'])
+@_session_write
 def calibrate():
     """Run calibration process."""
     import time
@@ -522,11 +589,8 @@ def calibrate():
             print(f"�?Start time: {time.strftime('%H:%M:%S')}")
             print("=" * 60)
             
-            if session_id not in session_data:
-                print("�?ERROR: No session data found")
-                return jsonify({'error': 'No session data found'}), 400
-            
             session_info = session_data[session_id]
+            session_info.pop("results", None)
             
             # Debug: Print current session data structure
             print(f"�?DEBUG: Session data keys: {list(session_info.keys())}")
@@ -549,6 +613,10 @@ def calibrate():
             calibration_type = request.json.get('calibration_type', session_info.get('calibration_type', 'intrinsic'))
             selected_indices = request.json.get('selected_indices', list(range(len(images))))
             
+            if (not isinstance(selected_indices, list)
+                    or any(type(i) is not int or not 0 <= i < len(images) for i in selected_indices)
+                    or len(set(selected_indices)) != len(selected_indices)):
+                return jsonify(error="Select distinct valid image indices"), 400
             print(f"📋 Calibration type: {calibration_type}")
             print(f"🖼�?Selected {len(selected_indices)} images for processing")
             
@@ -558,7 +626,7 @@ def calibrate():
             print("-" * 50)
             
             # Get image paths - only selected ones
-            image_paths = [images[i]['path'] for i in selected_indices if i < len(images)]
+            image_paths = [images[i]['path'] for i in selected_indices]
             
             if len(image_paths) < 3:
                 print("�?ERROR: Need at least 3 selected images for calibration")
@@ -653,84 +721,27 @@ def calibrate():
                     camera_matrix = calibrator.get_camera_matrix()
                     dist_coeffs = calibrator.get_distortion_coefficients()
                     
-                    # Generate comprehensive calibration report
-                    results_folder = os.path.join(RESULTS_FOLDER, session_id)
-                    os.makedirs(results_folder, exist_ok=True)
-                    
-                    print(f"📁 Results folder: {os.path.basename(results_folder)}")
-                    
-                    # Use generate_calibration_report which creates JSON + HTML + all debug images
-                    report_result = calibrator.generate_calibration_report(results_folder)
-                    
-                    if report_result:
-                        print("✅ Calibration report generated successfully!")
-                        print(f"   � HTML Report: {os.path.basename(report_result['html_report'])}")
-                        print(f"   📊 JSON Data: {os.path.basename(report_result['json_data'])}")
-                        print(f"   🖼️  Image directories:")
-                        for img_type, img_dir in report_result['image_dirs'].items():
-                            print(f"      - {img_type.replace('_', ' ').title()}: {os.path.basename(img_dir)}")
-                    
-                        # Prepare corner and undistorted images data for web interface
-                        # The generate_calibration_report has created all images in organized folders
-                        corner_viz_dir = report_result['image_dirs']['pattern_detection']
-                        undistorted_dir = report_result['image_dirs']['undistorted']
-                        
-                        # Build corner_images array aligned with original image indices
-                        # Use local image_paths variable or calibrator.image_paths as fallback
-                        paths_count = len(image_paths) if 'image_paths' in locals() else len(getattr(calibrator, 'image_paths', []))
-                        corner_images = [None] * paths_count
-                        undistorted_images = [None] * paths_count
-                        
-                        # Use the calibrator's filename manager for systematic name mapping
-                        filename_to_index = calibrator.filename_manager.get_mapping_dict() if calibrator.filename_manager else {}
-                        print(f"🔍 DEBUG: Filename manager mapping: {filename_to_index}")
-                        print(f"🔍 DEBUG: Paths count: {paths_count}")
-                        print(f"🔍 DEBUG: Original image_paths: {image_paths[:3]}...")  # Show first 3
-                        
-                        # Map generated images back to original indices for web interface
-                        for img_type, img_dir, img_array in [
-                            ('pattern_detection', corner_viz_dir, corner_images),
-                            ('undistorted', undistorted_dir, undistorted_images)
-                        ]:
-                            if os.path.exists(img_dir):
-                                print(f"🔍 DEBUG: Checking {img_type} directory: {img_dir}")
-                                available_files = os.listdir(img_dir)
-                                print(f"🔍 DEBUG: Available files: {available_files}")
-                                
-                                for img_file in available_files:
-                                    if img_file.endswith('.jpg'):
-                                        filename_base = os.path.splitext(img_file)[0]
-                                        print(f"🔍 DEBUG: Processing file {img_file}, base: {filename_base}")
-                                        
-                                        # Try to find original index
-                                        original_index = filename_to_index.get(filename_base, -1)
-                                        print(f"🔍 DEBUG: Index mapping for {filename_base}: {original_index}")
-                                        
-                                        if original_index >= 0 and original_index < paths_count:
-                                            if img_type == 'pattern_detection':
-                                                url_endpoint = 'get_corner_image'
-                                            else:
-                                                url_endpoint = 'get_undistorted_image'
-                                                
-                                            img_array[original_index] = {
-                                                'name': img_file,
-                                                'path': os.path.join(img_dir, img_file),
-                                                'url': url_for(url_endpoint, session_id=session_id, filename=img_file),
-                                                'index': original_index,
-                                                'original_name': filename_base
-                                            }
-                                            print(f"🔍 DEBUG: Added {img_type} image at index {original_index}: {img_file}")
-                                        else:
-                                            print(f"⚠️  DEBUG: Skipped {img_file} - index {original_index} out of range (0-{paths_count-1})")
-                            else:
-                                print(f"❌ DEBUG: Directory does not exist: {img_dir}")
-                    else:
-                        print("❌ Failed to generate calibration report")
-                        # Fallback to empty arrays if report generation fails
-                        paths_count = len(image_paths) if 'image_paths' in locals() else len(getattr(calibrator, 'image_paths', []))
-                        corner_images = [None] * paths_count
-                        undistorted_images = [None] * paths_count
-                    
+                    report_result = _generate_report(calibrator)
+                    mapping = calibrator.filename_manager.get_mapping_dict()
+                    corner_images = [None] * len(images)
+                    undistorted_images = [None] * len(images)
+                    for category, endpoint, entries in (
+                        ("pattern_detection", "get_corner_image", corner_images),
+                        ("undistorted", "get_undistorted_image", undistorted_images),
+                    ):
+                        directory = report_result["image_dirs"][category]
+                        for filename in os.listdir(directory):
+                            stem = _stem(filename)
+                            if stem not in mapping:
+                                continue
+                            index = selected_indices[mapping[stem]]
+                            entries[index] = dict(
+                                name=filename, path=os.path.join(directory, filename),
+                                url=url_for(endpoint, session_id=session_id, filename=filename,
+                                            report_id=os.path.basename(os.path.dirname(directory))),
+                                index=index, original_name=stem,
+                            )
+
                     # Create results dictionary with aligned data
                     successful_detections = sum(1 for pts in calibrator.image_points if pts is not None)
                     
@@ -756,7 +767,7 @@ def calibrate():
                     print("🎉 CALIBRATION COMPLETED SUCCESSFULLY!")
                     print("=" * 60)
                     
-                    return jsonify(results)
+                    return _publish_report(session_id, session_info, report_result, results)
                 else:
                     # Calibration completely failed
                     total_time = time.time() - start_time
@@ -774,265 +785,15 @@ def calibrate():
                         'error': 'Calibration failed - could not compute camera parameters'
                     }), 400
             
-            elif calibration_type == 'eye_in_hand':
-                # Eye-in-hand calibration
-                if 'poses' not in session_info:
-                    print("�?ERROR: Pose files required for eye-in-hand calibration")
-                    return jsonify({'error': 'Pose files required for eye-in-hand calibration'}), 400
-                
-                # Handle camera intrinsics - either from previous calibration or manual input
-                camera_matrix_source = parameters.get('camera_matrix_source', 'intrinsic')
-                
-                if camera_matrix_source == 'manual':
-                    # Use manual camera parameters
-                    fx = float(parameters.get('fx', 800))
-                    fy = float(parameters.get('fy', 800))
-                    cx = float(parameters.get('cx', 320))
-                    cy = float(parameters.get('cy', 240))
-                    dist_coeffs = np.array(parameters.get('distortion_coefficients', [0, 0, 0, 0, 0]), dtype=np.float32)
-                    
-                    camera_matrix = np.array([
-                        [fx, 0, cx],
-                        [0, fy, cy],
-                        [0, 0, 1]
-                    ], dtype=np.float32)
-                    
-                    print(f"Using manual camera parameters: fx={fx}, fy={fy}, cx={cx}, cy={cy}")
-                    
-                else:
-                    # Use intrinsic calibration results
-                    # Create a new calibrator for intrinsic calculation if needed
-                    
-                    # Create calibration pattern using unified JSON system
-                    try:
-                        # Use the JSON pattern directly (always available since set_parameters requires it)
-                        pattern_json = parameters['pattern_json']
-                        pattern = create_pattern_from_json(pattern_json)
-                        print(f"✅ Created pattern from JSON: {pattern_json['pattern_id']}")
-                        print(f"✅ Pattern parameters: {pattern_json.get('parameters', {})}")
-                        print(f"✅ Pattern info: {pattern.get_info()}")
-                    except Exception as e:
-                        print(f"❌ Error creating calibration pattern: {str(e)}")
-                        print(f"❌ Pattern JSON: {parameters.get('pattern_json', 'NOT FOUND')}")
-                        return jsonify({'error': f'Error creating calibration pattern: {str(e)}'}), 400
-                    
-                    intrinsic_cal = IntrinsicCalibrator(
-                        image_paths=image_paths,
-                        calibration_pattern=pattern
-                    )
-                    
-                    if not intrinsic_cal.detect_pattern_points(verbose=True):
-                        print("Pattern detection failed for eye-in-hand calibration")
-                        return jsonify({'error': 'Pattern detection failed for eye-in-hand calibration'}), 400
-                    
-                    success = intrinsic_cal.calibrate(verbose=True)
-                    if not success:
-                        print("Intrinsic calibration failed")
-                        return jsonify({'error': 'Intrinsic calibration failed'}), 500
-                    
-                    # Get calibration results
-                    camera_matrix = intrinsic_cal.get_camera_matrix()
-                    dist_coeffs = intrinsic_cal.get_distortion_coefficients()
-                    rms_error = intrinsic_cal.get_rms_error()
-                    
-                    # Ensure distortion coefficients are 1D array
-                    if dist_coeffs is not None:
-                        dist_coeffs = dist_coeffs.flatten()
-                    
-                    # Log RMS error as warning if high, but continue with calibration
-                    if rms_error > 0.5:
-                        print(f"⚠️ Warning - High intrinsic calibration RMS error: {rms_error:.4f} pixels (recommended threshold: 0.5)")
-                
-                # Create eye-in-hand calibrator instance with correct constructor approach
-                # Following the pattern from examples/eye_in_hand_calibration_example.py
-                
-                # Add required import
-                from core.utils import xyz_rpy_to_matrix
-                
-                # Load images as cv2 image arrays
-                session_folder = get_session_folder(session_id)
-                images_folder = os.path.join(session_folder, 'images')
-                poses_folder = os.path.join(session_folder, 'poses')
-                
+            elif calibration_type in ("eye_in_hand", "scara_eye_in_hand"):
                 try:
-                    # Load images as cv2 arrays (not paths)
-                    loaded_images = []
-                    end2base_matrices = []
-                    
-                    # Get sorted list of image files
-                    import glob
-                    image_files = glob.glob(os.path.join(images_folder, "*.jpg"))
-                    image_files.extend(glob.glob(os.path.join(images_folder, "*.jpeg")))
-                    image_files.extend(glob.glob(os.path.join(images_folder, "*.png")))
-                    image_files = sorted(image_files, key=lambda x: int(os.path.split(x)[-1].split('.')[0])
-                                       if os.path.split(x)[-1].split('.')[0].isdigit() else 0)
-                    
-                    pose_json_paths = glob.glob(os.path.join(poses_folder, "*.json"))
-                    pose_json_paths = sorted(pose_json_paths, key=lambda x: int(os.path.split(x)[-1].split('.')[0])
-                                           if os.path.split(x)[-1].split('.')[0].isdigit() else 0)
-                    
-                    if len(image_files) != len(pose_json_paths):
-                        print(f"❌ ERROR: Number of images ({len(image_files)}) does not match number of pose files ({len(pose_json_paths)})")
-                        return jsonify({'error': f'Number of images ({len(image_files)}) does not match number of pose files ({len(pose_json_paths)})'}), 400
-                    
-                    # Load images as cv2 arrays and poses as matrices (following example pattern)
-                    for i, (img_path, pose_path) in enumerate(zip(image_files, pose_json_paths)):
-                        # Load image as cv2 array
-                        image = cv2.imread(img_path)
-                        if image is None:
-                            print(f"❌ Failed to load image: {img_path}")
-                            continue
-                            
-                        # Load pose and convert to transformation matrix
-                        with open(pose_path, 'r', encoding='utf-8') as f:
-                            pose_data = json.load(f)
-                            
-                        # Use pre-computed end2base matrix if available, otherwise convert from xyz_rpy
-                        if 'end2base' in pose_data:
-                            end2base_matrix = np.array(pose_data['end2base'], dtype=np.float32)
-                        elif 'end_xyzrpy' in pose_data:
-                            pose_xyzrpy = pose_data['end_xyzrpy']
-                            end2base_matrix = xyz_rpy_to_matrix(
-                                pose_xyzrpy['x'], pose_xyzrpy['y'], pose_xyzrpy['z'],
-                                pose_xyzrpy['rx'], pose_xyzrpy['ry'], pose_xyzrpy['rz']
-                            )
-                        else:
-                            raise ValueError(f"Unknown pose format in {pose_path}")
-                            
-                        loaded_images.append(image)
-                        end2base_matrices.append(end2base_matrix)
-                        print(f"✅ Loaded image-pose pair {i+1}: {os.path.basename(img_path)}")
+                    return _calibrate_handeye(session_id, session_info, calibration_type,
+                                              image_paths, selected_indices)
+                except (KeyError, TypeError, ValueError, cv2.error) as exc:
+                    print(f"Hand-eye calibration rejected: {exc}")
+                    return jsonify(error=str(exc)), 400
+            return jsonify(error="Unsupported calibration type"), 400
 
-                    print(f"Successfully loaded {len(loaded_images)} image-pose pairs for eye-in-hand calibration")
-                    
-                    # Initialize EyeInHandCalibrator using constructor approach (like the example)
-                    eye_in_hand_calibrator = EyeInHandCalibrator(
-                        images=loaded_images,
-                        end2base_matrices=end2base_matrices,
-                        image_paths=None,  # Set to None as we provide images directly
-                        calibration_pattern=pattern,
-                        camera_matrix=camera_matrix,
-                        distortion_coefficients=dist_coeffs.flatten()  # Flatten to 1D array
-                    )
-                    
-                    print(f"✅ EyeInHandCalibrator initialized with constructor approach")
-                    
-                    # Perform eye-in-hand calibration (following example pattern)
-                    print("🤖 Performing eye-in-hand calibration...")
-                    calibration_result = eye_in_hand_calibrator.calibrate(method=None, verbose=True)
-                    
-                    if calibration_result is not None:
-                        rms_error = calibration_result['rms_error']
-                        print(f"✅ Eye-in-hand calibration completed successfully!")
-                        print(f"   • RMS error: {rms_error:.4f} pixels")
-                        print(f"   • Camera-to-end transformation matrix shape: {calibration_result['cam2end_matrix'].shape}")
-                        print(f"   • Target-to-base transformation matrix shape: {calibration_result['target2base_matrix'].shape}")
-                        
-                        # Generate visualization images
-                        print("📸 Generating visualization images...")
-                        
-                        # Set up output directory for debug images
-                        results_folder = os.path.join(RESULTS_FOLDER, session_id)
-                        viz_base_folder = os.path.join(results_folder, 'visualizations')
-                        corners_folder = os.path.join(viz_base_folder, 'corner_detection')
-                        axes_folder = os.path.join(viz_base_folder, 'undistorted_axes')
-                        reprojection_folder = os.path.join(viz_base_folder, 'reprojection')
-                        
-                        os.makedirs(corners_folder, exist_ok=True)
-                        os.makedirs(axes_folder, exist_ok=True)
-                        os.makedirs(reprojection_folder, exist_ok=True)
-                        
-                        # Generate visualization images
-                        corner_detection_paths = []
-                        undistorted_paths = []
-                        reprojection_paths = []
-                        
-                        try:
-                            # Generate and save corner detection images
-                            print("🎨 Generating corner detection images...")
-                            corner_detection_images = eye_in_hand_calibrator.draw_pattern_on_images()
-                            print(f"📷 Generated {len(corner_detection_images)} corner detection images")
-                            for i, (filename, debug_img) in enumerate(corner_detection_images):
-                                output_path = os.path.join(corners_folder, f"{filename}.jpg")
-                                success = cv2.imwrite(output_path, debug_img)
-                                if success:
-                                    corner_detection_paths.append(f"visualizations/corner_detection/{filename}.jpg")
-                                    print(f"✅ Saved corner detection: {output_path}")
-                                else:
-                                    print(f"❌ Failed to save corner detection: {output_path}")
-                            
-                            print(f"✅ Generated {len(corner_detection_paths)} corner detection images")
-                            
-                            # Generate and save undistorted images with axes
-                            print("🎨 Generating undistorted axes images...")
-                            undistorted_images = eye_in_hand_calibrator.draw_axes_on_undistorted_images()
-                            print(f"📷 Generated {len(undistorted_images)} undistorted images")
-                            for i, (filename, debug_img) in enumerate(undistorted_images):
-                                output_path = os.path.join(axes_folder, f"{filename}.jpg")
-                                success = cv2.imwrite(output_path, debug_img)
-                                if success:
-                                    undistorted_paths.append(f"visualizations/undistorted_axes/{filename}.jpg")
-                                    print(f"✅ Saved undistorted axes: {output_path}")
-                                else:
-                                    print(f"❌ Failed to save undistorted axes: {output_path}")
-                            
-                            print(f"✅ Generated {len(undistorted_paths)} undistorted axes images")
-                            
-                            # Generate and save reprojection images
-                            print("🎨 Generating reprojection images...")
-                            reprojection_images = eye_in_hand_calibrator.draw_reprojection_on_images()
-                            print(f"📷 Generated {len(reprojection_images)} reprojection images")
-                            for i, (filename, debug_img) in enumerate(reprojection_images):
-                                output_path = os.path.join(reprojection_folder, f"{filename}.jpg")
-                                success = cv2.imwrite(output_path, debug_img)
-                                if success:
-                                    reprojection_paths.append(f"visualizations/reprojection/{filename}.jpg")
-                                    print(f"✅ Saved reprojection: {output_path}")
-                                else:
-                                    print(f"❌ Failed to save reprojection: {output_path}")
-                            
-                            print(f"✅ Generated {len(reprojection_paths)} reprojection images")
-                            
-                        except Exception as viz_error:
-                            print(f"⚠️ Warning: Visualization generation failed: {viz_error}")
-                            # Use empty lists if visualization fails
-                            corner_detection_paths = []
-                            undistorted_paths = []
-                            reprojection_paths = []
-                        
-                        # Return results in the expected format for the web interface
-                        results = {
-                            'message': f'Eye-in-hand calibration completed successfully! RMS error: {rms_error:.4f} pixels',
-                            'success': True,
-                            'calibration_type': 'eye_in_hand',
-                            'session_id': session_id,
-                            'rms_error': rms_error,
-                            'reprojection_error': rms_error,  # Frontend expects this name
-                            'handeye_transform': calibration_result['cam2end_matrix'].tolist(),  # Frontend expects this name
-                            'cam2end_matrix': calibration_result['cam2end_matrix'].tolist(),
-                            'target2base_matrix': calibration_result['target2base_matrix'].tolist(),
-                            'camera_matrix': camera_matrix.tolist(),
-                            'distortion_coefficients': dist_coeffs.flatten().tolist(),
-                            'corner_detection_images': corner_detection_paths,
-                            'undistorted_images': undistorted_paths,
-                            'reprojection_images': reprojection_paths
-                        }
-                        
-                        # Store results in session data for web interface
-                        session_data[session_id]['results'] = results
-                        
-                        return jsonify(results)
-                    
-                    else:
-                        print("❌ Eye-in-hand calibration failed")
-                        return jsonify({'error': 'Eye-in-hand calibration failed'}), 500
-                
-                except Exception as e:
-                    print(f"❌ Eye-in-hand calibration failed: {str(e)}")
-                    import traceback
-                    traceback.print_exc()
-                    return jsonify({'error': f'Eye-in-hand calibration failed: {str(e)}'}), 500
-            
     except Exception as e:
         return jsonify({'error': str(e)}), 500
 
@@ -1051,67 +812,24 @@ def get_results(session_id):
         
         results = session_info['results'].copy()
         
-        # Add visualization images if available
-        viz_base_folder = os.path.join(RESULTS_FOLDER, session_id, 'visualizations')
-        
-        # Collect all visualization images from the organized directory structure
+        folder = _results_folder(session_id)
+        if not folder or results["report_id"] != session_info.get("results", {}).get("report_id"):
+            return jsonify(error="Calibration changed; refresh the results"), 409
+        if results["calibration_type"] == "intrinsic":
+            return jsonify(results)
         visualization_images = []
-        
-        # Add corner detection images
-        if 'corner_detection_images' in results:
-            print(f"🔍 Looking for {len(results['corner_detection_images'])} corner detection images")
-            for img_path in results['corner_detection_images']:
-                full_path = os.path.join(RESULTS_FOLDER, session_id, img_path)
-                print(f"   Checking: {full_path}")
-                img_base64 = image_to_base64(full_path)
-                if img_base64:
-                    visualization_images.append({
-                        'name': f"Corner Detection - {os.path.basename(img_path)}",
-                        'data': img_base64,
-                        'type': 'corner_detection'
-                    })
-                    print(f"   ✅ Added corner detection image: {os.path.basename(img_path)}")
-                else:
-                    print(f"   ❌ Failed to load corner detection image: {full_path}")
-        
-        # Add undistorted images with axes
-        if 'undistorted_images' in results:
-            print(f"🔍 Looking for {len(results['undistorted_images'])} undistorted images")
-            for img_path in results['undistorted_images']:
-                full_path = os.path.join(RESULTS_FOLDER, session_id, img_path)
-                print(f"   Checking: {full_path}")
-                img_base64 = image_to_base64(full_path)
-                if img_base64:
-                    visualization_images.append({
-                        'name': f"Undistorted Axes - {os.path.basename(img_path)}",
-                        'data': img_base64,
-                        'type': 'undistorted_axes'
-                    })
-                    print(f"   ✅ Added undistorted image: {os.path.basename(img_path)}")
-                else:
-                    print(f"   ❌ Failed to load undistorted image: {full_path}")
-        
-        # Add reprojection images
-        if 'reprojection_images' in results:
-            print(f"🔍 Looking for {len(results['reprojection_images'])} reprojection images")
-            for img_path in results['reprojection_images']:
-                full_path = os.path.join(RESULTS_FOLDER, session_id, img_path)
-                print(f"   Checking: {full_path}")
-                img_base64 = image_to_base64(full_path)
-                if img_base64:
-                    visualization_images.append({
-                        'name': f"Reprojection - {os.path.basename(img_path)}",
-                        'data': img_base64,
-                        'type': 'reprojection'
-                    })
-                    print(f"   ✅ Added reprojection image: {os.path.basename(img_path)}")
-                else:
-                    print(f"   ❌ Failed to load reprojection image: {full_path}")
-        
-        print(f"📊 Final visualization images count: {len(visualization_images)}")
-        for i, img in enumerate(visualization_images):
-            print(f"   {i+1}. {img['name']} ({img['type']})")
-        
+        for key, kind, title in (
+            ("corner_detection_images", "corner_detection", "Corner Detection"),
+            ("undistorted_images", "undistorted_axes", "Undistorted Axes"),
+            ("reprojection_images", "reprojection", "Reprojection"),
+        ):
+            for index, path in zip(results["selected_indices"], results[key]):
+                data = image_to_base64(os.path.join(folder, path))
+                if data:
+                    visualization_images.append(dict(
+                        name=f"{title} - {os.path.basename(path)}", data=data, type=kind, index=index
+                    ))
+
         results['visualization_images'] = visualization_images
         print(f"�?Added {len(visualization_images)} visualization images to results")
         
@@ -1140,6 +858,14 @@ def get_results(session_id):
         return jsonify({'error': str(e)}), 500
 
 
+def _results_folder(session_id):
+    session = session_data.get(session_id, {})
+    current = session.get("results", {}).get("report_id")
+    if not current or request.args.get("report_id", current) != current:
+        return None
+    return session["reports"][current]
+
+
 @app.route('/api/export_results/<session_id>')
 def export_results(session_id):
     """Export calibration results as a ZIP file."""
@@ -1147,22 +873,21 @@ def export_results(session_id):
         if session_id not in session_data:
             return jsonify({'error': 'Session not found'}), 404
         
-        results_folder = os.path.join(RESULTS_FOLDER, session_id)
-        if not os.path.exists(results_folder):
+        results_folder = _results_folder(session_id)
+        if not results_folder or not os.path.isdir(results_folder):
             return jsonify({'error': 'No results found for this session'}), 404
         
         # Create temporary ZIP file
-        temp_zip = tempfile.NamedTemporaryFile(delete=False, suffix='.zip')
-        temp_zip.close()
-        
-        with zipfile.ZipFile(temp_zip.name, 'w', zipfile.ZIP_DEFLATED) as zipf:
+        temp_zip = tempfile.SpooledTemporaryFile(max_size=8 * 1024 * 1024)
+        with zipfile.ZipFile(temp_zip, 'w', zipfile.ZIP_DEFLATED) as zipf:
             for root, dirs, files in os.walk(results_folder):
                 for file in files:
                     file_path = os.path.join(root, file)
                     archive_path = os.path.relpath(file_path, results_folder)
                     zipf.write(file_path, archive_path)
         
-        return send_file(temp_zip.name, as_attachment=True, 
+        temp_zip.seek(0)
+        return send_file(temp_zip, as_attachment=True,
                         download_name=f'calibration_results_{session_id}.zip',
                         mimetype='application/zip')
         
@@ -1190,7 +915,9 @@ def get_image(session_id, filename):
 def get_corner_image(session_id, filename):
     """Serve corner detection visualization images."""
     try:
-        results_folder = os.path.join(RESULTS_FOLDER, session_id)
+        results_folder = _results_folder(session_id)
+        if not results_folder:
+            return jsonify(error='No current report'), 404
         # Try all naming schemes for backward compatibility
         paths_to_try = [
             os.path.join(results_folder, 'corner_visualizations', filename),
@@ -1212,7 +939,9 @@ def get_corner_image(session_id, filename):
 def get_undistorted_image(session_id, filename):
     """Serve undistorted images."""
     try:
-        results_folder = os.path.join(RESULTS_FOLDER, session_id)
+        results_folder = _results_folder(session_id)
+        if not results_folder:
+            return jsonify(error='No current report'), 404
         # Try both naming schemes for backward compatibility
         paths_to_try = [
             os.path.join(results_folder, 'undistorted_images', filename),
@@ -1233,8 +962,10 @@ def get_undistorted_image(session_id, filename):
 def get_original_image(session_id, filename):
     """Serve original images from the original directory."""
     try:
-        results_folder = os.path.join(RESULTS_FOLDER, session_id)
-        image_path = os.path.join(results_folder, 'original', filename)
+        results_folder = _results_folder(session_id)
+        if not results_folder:
+            return jsonify(error='No current report'), 404
+        image_path = os.path.join(results_folder, 'original_images', filename)
         
         if not os.path.exists(image_path):
             return jsonify({'error': 'Original image not found'}), 404
@@ -1249,8 +980,10 @@ def get_original_image(session_id, filename):
 def get_visualization_image(session_id, filename):
     """Serve visualization/reprojection images."""
     try:
-        results_folder = os.path.join(RESULTS_FOLDER, session_id)
-        image_path = os.path.join(results_folder, 'visualizations', filename)
+        results_folder = _results_folder(session_id)
+        if not results_folder:
+            return jsonify(error='No current report'), 404
+        image_path = os.path.join(results_folder, 'reprojection', filename)
         
         if not os.path.exists(image_path):
             return jsonify({'error': 'Visualization image not found'}), 404
@@ -1338,23 +1071,18 @@ def get_pattern_image():
 
 
 @app.route('/api/clear_session/<session_id>', methods=['POST'])
+@_session_write
 def clear_session(session_id):
     """Clear session data and files."""
     try:
-        # Remove session data
-        if session_id in session_data:
-            del session_data[session_id]
-        
-        # Remove session files
-        session_folder = get_session_folder(session_id)
-        if os.path.exists(session_folder):
+        session = session_data.pop(session_id, {})
+        for folder in session.get("reports", {}).values():
+            shutil.rmtree(folder, ignore_errors=True)
+        console_outputs.pop(session_id, None)
+        session_folder = os.path.join(UPLOAD_FOLDER, session_id)
+        if os.path.isdir(session_folder):
             shutil.rmtree(session_folder)
-        
-        # Remove results
-        results_folder = os.path.join(RESULTS_FOLDER, session_id)
-        if os.path.exists(results_folder):
-            shutil.rmtree(results_folder)
-        
+
         return jsonify({'message': 'Session cleared successfully'})
         
     except Exception as e:

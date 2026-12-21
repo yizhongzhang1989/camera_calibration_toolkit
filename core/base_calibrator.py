@@ -160,7 +160,7 @@ class BaseCalibrator(ABC):
         if self.per_image_errors is not None:
             data['per_image_errors'] = []
             for err in self.per_image_errors:
-                if err is not None:
+                if err is not None and np.isfinite(err):
                     data['per_image_errors'].append(float(err))
                 else:
                     data['per_image_errors'].append(None)
@@ -488,7 +488,12 @@ class BaseCalibrator(ABC):
             if verbose:
                 print("🌐 Creating HTML report...")
             html_path = os.path.join(output_dir, html_filename)
-            self._generate_html_report(html_path, json_filename, subdirs, image_counts)
+            self._generate_html_report(html_path, json_filename, subdirs, image_counts, {
+                'original_images': original_files,
+                'pattern_detection': pattern_files,
+                'undistorted': undistorted_files,
+                'reprojection': reprojection_files,
+            })
             
             if verbose:
                 print(f"✅ Calibration report generated successfully!")
@@ -1441,7 +1446,7 @@ class BaseCalibrator(ABC):
         return saved_files
 
     def _generate_html_report(self, html_path: str, json_filename: str, 
-                             subdirs: dict, image_counts: dict):
+                             subdirs: dict, image_counts: dict, saved_files: dict):
         """
         Generate an interactive HTML report for viewing calibration results.
         
@@ -1457,25 +1462,10 @@ class BaseCalibrator(ABC):
         for category, abs_path in subdirs.items():
             rel_subdirs[category] = os.path.relpath(abs_path, html_dir)
         
-        # Generate list of image filenames for each category based on how they were saved
-        image_lists = {}
-        
-        # For original_images, pattern_detection, undistorted, and reprojection:
-        # Use the same naming pattern as when saving
-        for category in ['original_images', 'pattern_detection', 'undistorted', 'reprojection']:
-            image_files = []
-            count = image_counts.get(category, 0)
-            
-            for i in range(count):
-                # Get filename from filename manager or use default pattern
-                if self.filename_manager:
-                    filename = self.filename_manager.get_unique_filename(i)
-                else:
-                    filename = f"image_{i:03d}"
-                image_files.append(f"{filename}.jpg")
-            
-            image_lists[category] = image_files
-        
+        # Missing detections can occur anywhere, not just at the end of the list.
+        image_lists = {key: [os.path.basename(path) for path in paths]
+                       for key, paths in saved_files.items()}
+
         # For analysis images, use fixed filenames
         analysis_files = []
         if image_counts.get('analysis', 0) > 0:
@@ -1501,6 +1491,8 @@ class BaseCalibrator(ABC):
         from datetime import datetime
         current_timestamp = datetime.now().strftime("%Y-%m-%d %H:%M:%S")
         
+        from html import escape
+        note = escape(self.report_note()) if hasattr(self, "report_note") else ""
         # HTML template
         html_content = f'''<!DOCTYPE html>
 <html lang="en">
@@ -1846,6 +1838,7 @@ class BaseCalibrator(ABC):
         
         <div class="summary">
             <h2>Calibration Summary</h2>
+            {note}
             <div class="stats">
                 <div class="stat-card">
                     <div class="stat-value">{rms_error}</div>
@@ -1965,7 +1958,7 @@ class BaseCalibrator(ABC):
         original_files = image_lists.get('original_images', [])
         for img_file in original_files:
             # Extract base name without extension  
-            base_name = img_file.split('.')[0]
+            base_name = os.path.splitext(img_file)[0]
             all_image_filenames.add(base_name)
         
         # Helper function for natural sorting (handles numbers correctly)

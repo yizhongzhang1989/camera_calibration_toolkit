@@ -83,7 +83,7 @@ class IntrinsicCalibration extends BaseCalibration {
         ['chessboard-x', 'chessboard-y', 'square-size', 'distortion-model'].forEach(id => {
             const element = document.getElementById(id);
             if (element) {
-                element.addEventListener('change', () => this.updateParameters());
+                element.addEventListener('change', () => this.invalidateResults());
             }
         });
         
@@ -132,22 +132,16 @@ class IntrinsicCalibration extends BaseCalibration {
             console.log('Using legacy parameter format');
         }
 
-        try {
-            const response = await fetch('/api/set_parameters', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify(parameters)
-            });
+        const response = await fetch('/api/set_parameters', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(parameters)
+        });
+        const result = await response.json();
+        if (!response.ok || result.error) throw Error(result.error || 'Invalid parameters');
+    }
 
-            const result = await response.json();
-            if (result.error) {
-                this.showStatus(`Parameter error: ${result.error}`, 'error');
-            }
-
-        } catch (error) {
-            this.showStatus(`Parameter update failed: ${error.message}`, 'error');
-        }
-    }    // ========================================
+    // ========================================
     // Calibration Process
     // ========================================
     
@@ -160,6 +154,8 @@ class IntrinsicCalibration extends BaseCalibration {
         }
         
         try {
+            this.invalidateResults();
+            const version = this.inputVersion;
             this.showStatus(`Starting intrinsic calibration with ${selectedIndices.length} selected images...`, 'info');
             const calibrateBtn = document.getElementById('calibrate-btn');
             if (calibrateBtn) calibrateBtn.disabled = true;
@@ -197,6 +193,7 @@ class IntrinsicCalibration extends BaseCalibration {
                 return;
             }
             
+            if (version !== this.inputVersion) throw Error('Inputs changed. Recalibrate with the current selection.');
             this.calibrationResults = result;
             this.showStatus(result.message, 'success');
             this.displayResults();
@@ -245,6 +242,7 @@ class IntrinsicCalibration extends BaseCalibration {
             // Update progress info
             const progressInfo = document.getElementById('progress-info');
             if (progressInfo) {
+                progressInfo.style.display = 'block';
                 progressInfo.innerHTML = `✅ Calibration complete with ${this.calibrationResults.images_used} images`;
             }
         }

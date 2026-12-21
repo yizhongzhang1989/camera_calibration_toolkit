@@ -4,9 +4,7 @@
 ![License](https://img.shields.io/badge/license-MIT-green.svg)
 ![OpenCV](https://img.shields.io/badge/opencv-4.5+-red.svg)
 
-A comprehensive Python toolkit for camera calibration providing clean APIs for intrinsic calibration, eye-in-hand, and eye-to-hand robot calibration workflows and generate calibration report with clear visualization.
-
-In addition, a web based GUI is provided for easy operation. (Under development)
+Python APIs and a web interface for intrinsic, standard and SCARA eye-in-hand, and eye-to-hand calibration. Each workflow can generate an HTML report with image overlays and a JSON snapshot.
 
 
 ## 🚀 Quick Start
@@ -107,7 +105,7 @@ if result is not None:
     print("Camera to End-Effector Transformation:")
     print(result['cam2end_matrix'])
     print("Target to Robot-Base Transformation:")
-    print(result['cam2end_matrix'])
+    print(result['target2base_matrix'])
 
     # Generate calibration report
     hand_eye_calibrator.generate_calibration_report("./hand_eye_results")
@@ -165,14 +163,47 @@ else:
     print(f"❌ Eye-to-hand calibration failed.")
 ```
 
-### 4. Web (Under Development)
+### 4. SCARA Eye-in-Hand
 
-If you start the web, you can open the web in browser http://localhost:5000. Currently the web provides quick visualization and generation of calibration patterns. Other functions such as image upload and online calibration are still under development.
+Run the [recorded SCARA example](examples/scara_eye_in_hand_calibration_example.py)
+from the toolkit root. No camera or robot connection is required.
+
+```bash
+python examples/scara_eye_in_hand_calibration_example.py
+```
+
+The example first fits intrinsics from [six tilted Halcon Board views](sample_data/intrinsic_calib_halcon_test_images/).
+It then uses those fixed intrinsics with [six different wrist views and measured TCP poses](sample_data/scara_eye_in_hand_test_data/).
+Each group has its own `chessboard_config.json`. The wrist group pairs each PNG
+with a same-stem JSON containing the measured `end2base` matrix, in metres.
+
+```python
+from pathlib import Path
+from core.scara_dataset import calibrate_intrinsics, calibrate_handeye
+
+samples = Path("sample_data")
+camera = calibrate_intrinsics(samples / "intrinsic_calib_halcon_test_images")
+hand = calibrate_handeye(samples / "scara_eye_in_hand_test_data", camera, board_z=0.0)
+print(hand.cam2end_matrix, hand.target2base_matrix, hand.rms_error)
+```
+
+SCARA yaw-only motion cannot separate camera Z from board Z. The default
+`board_z=0.0` fixes the board center at base Z = 0 as a reference, not a measured
+height. Use `--board-z` in metres for a surveyed board height. The two reports are
+`data/results/scara_eye_in_hand_example/{intrinsic,handeye}/calibration_report.html`.
+See [SCARA inputs and conventions](docs/scara_eye_in_hand.md).
+
+### 5. Web
+
+Open http://localhost:5000 for pattern generation, intrinsic calibration, Eye-in-Hand or
+[SCARA Eye-in-Hand](docs/scara_eye_in_hand.md). Both wrist-camera workflows accept
+paired images and pose JSONs and export a native report. SCARA uses fixed intrinsics
+and the board origin's height in the robot base frame (`board_z`, metres, default 0).
 
 
 ## 🎯 Calibration Patterns
 
-Currently we support 3 kinds of chessboard: standard chessboard, ChArUCo chessboard and marker grid. If you do not have a chessboard, you can generate the chessboard image using script, or on the web, then print the image. 
+Supported patterns are standard chessboards, ChArUco, marker grids and the [Halcon Board](docs/halcon_scara.md). Patterns can be generated with Python or the web interface.
 
 
 ### Standard Chessboard (Most Common)
@@ -226,9 +257,29 @@ Boards generated with `enable_symm_corners=True` are commonly referred to as Apr
 ```python
 from core.calibration_patterns import GridBoard
 
-# Asymmetric circle grid
-grid = GridBoard(width=4, height=11, spacing=0.02)
+grid = GridBoard(width=4, height=11, marker_size=0.015, marker_spacing=0.005)
 ```
+
+### Halcon Board
+
+<img src="sample_data/intrinsic_calib_halcon_test_images/01.png" alt="Tilted Halcon Board intrinsic sample" width="300">
+
+The rectangular grid uses the black triangle to identify the upper-left
+corner. Keep all circles and the triangle visible. The origin is the
+centroid of the circle centers; X points right and Y down. The sample
+plate has 7 columns, 7 rows, 15 mm spacing and 7.5 mm circles.
+
+```python
+from core.calibration_patterns import HalconBoard
+
+board = HalconBoard(width=7, height=7, spacing=0.015, diameter_ratio=0.5)
+image = board.generate_pattern_image(pixel_per_square=100)
+found, centers, _ = board.detect_corners(image)
+```
+
+`spacing` is the center-to-center distance in metres. `diameter_ratio` is
+diameter divided by spacing, strictly between 0 and 1. Generate the
+pattern PNG and its JSON with `python examples/generate_chessboard_images.py`.
 
 ### Pattern Serialization
 
@@ -268,7 +319,7 @@ with open('pattern_config.json', 'r') as f:
 pattern = load_pattern_from_json(pattern_config)
 
 # Use with any calibrator
-calibrator = IntrinsicCalibrator(image_paths, pattern)
+calibrator = IntrinsicCalibrator(image_paths=image_paths, calibration_pattern=pattern)
 ```
 
 ## 🏷️ ArUco Marker Dictionaries
@@ -319,15 +370,15 @@ Robot poses should be provided as 4x4 transformation matrices in JSON format:
 }
 ```
 
-Alternative format with position and rotation. Since the order of rotation is not well defined, this definition is less prefered. If both matrix and xyzrpy exist, matrix will be used.
+Alternatively, provide position in metres and roll, pitch, yaw in radians. The rotation is `Rz(rz) @ Ry(ry) @ Rx(rx)`. If both fields exist, `end2base` takes precedence.
 
 ```json
 {
     "end_xyzrpy": {
-        "x": 0.500,    # Position in meters
+        "x": 0.500,
         "y": 0.200, 
         "z": 0.300,
-        "rx": 0.000,   # Rotation in radians (roll-pitch-yaw)
+        "rx": 0.000,
         "ry": 0.000,
         "rz": 1.570
     }
@@ -346,7 +397,7 @@ Alternative format with position and rotation. Since the order of rotation is no
 
 ## 📁 Examples Directory
 
-A variety of usage examples can be found in the `examples/` directory. These scripts demonstrate typical workflows for intrinsic calibration, eye-in-hand, and eye-to-hand calibration, and can be used as templates for your own projects.
+See the [examples guide](examples/README.md) for pattern generation, intrinsic calibration, standard and SCARA eye-in-hand, and eye-to-hand workflows.
 
 
 ## 📜 License

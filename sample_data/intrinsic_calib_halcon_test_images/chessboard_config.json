@@ -1,0 +1,12 @@
+{
+  "pattern_id": "halcon_board",
+  "name": "Halcon Board",
+  "description": "Rectangular circle grid with an orientation triangle at the upper left",
+  "is_planar": true,
+  "parameters": {
+    "width": 7,
+    "height": 7,
+    "spacing": 0.015,
+    "diameter_ratio": 0.5
+  }
+}

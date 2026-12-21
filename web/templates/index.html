@@ -22,16 +22,27 @@
         
         .calibration-cards {
             display: grid;
-            grid-template-columns: repeat(auto-fit, minmax(300px, 1fr));
+            grid-template-columns: repeat(4, minmax(0, 1fr));
+            width: 100%;
             gap: 2rem;
-            max-width: 1000px;
+            max-width: 1320px;
             margin: 2rem 0;
         }
         
+        @media (max-width: 1199px) {
+            .calibration-cards { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        }
+        @media (max-width: 680px) {
+            .calibration-cards { grid-template-columns: 1fr; }
+        }
+
         .calibration-card {
+            display: flex;
+            flex-direction: column;
+            align-items: center;
             background: white;
             border-radius: 10px;
-            padding: 2rem;
+            padding: 1.5rem;
             box-shadow: 0 4px 6px rgba(0, 0, 0, 0.1);
             text-align: center;
             transition: transform 0.3s ease, box-shadow 0.3s ease;
@@ -64,10 +75,11 @@
         }
         
         .select-btn {
+            margin-top: auto;
             background: linear-gradient(135deg, #007bff, #0056b3);
             color: white;
             border: none;
-            padding: 0.75rem 2rem;
+            padding: 0.75rem 1rem;
             border-radius: 5px;
             font-size: 1rem;
             font-weight: 600;
@@ -141,6 +153,19 @@
                 </ul>
                 <button class="select-btn">Select Eye-in-Hand</button>
             </div>
+
+            <div class="calibration-card" onclick="selectCalibration('scara_eye_in_hand')">
+                <div class="calibration-icon">🧭</div>
+                <h3>SCARA Eye-in-Hand Calibration</h3>
+                <p>Calibrate a wrist camera on a four-axis robot with a fixed target and a vertical rotation axis.</p>
+                <ul style="text-align: left; color: #666; margin: 1rem 0;">
+                    <li>Paired images and robot poses</li>
+                    <li>Fixed camera intrinsics</li>
+                    <li>Board Z in the robot base frame</li>
+                    <li>Reprojection and calibration report</li>
+                </ul>
+                <button class="select-btn">Select SCARA Eye-in-Hand</button>
+            </div>
         </div>
         
         <div style="margin-top: 2rem; text-align: center; color: #666;">
@@ -150,7 +175,7 @@
     
     <!-- Help Modal -->
     <div id="helpModal" style="display: none; position: fixed; top: 0; left: 0; width: 100%; height: 100%; background: rgba(0,0,0,0.5); z-index: 1000;">
-        <div style="background: white; margin: 5% auto; padding: 2rem; max-width: 600px; border-radius: 10px; position: relative;">
+        <div style="background: white; margin: 5% auto; padding: 2rem; max-width: 600px; max-height: 85vh; overflow-y: auto; border-radius: 10px; position: relative;">
             <span onclick="closeHelp()" style="position: absolute; top: 15px; right: 20px; font-size: 1.5rem; cursor: pointer;">&times;</span>
             <h2>Calibration Type Guide</h2>
             
@@ -170,7 +195,8 @@
                 <li>You have robot pose data with images</li>
             </ul>
             
-            <p><strong>Note:</strong> Eye-in-hand calibration automatically includes intrinsic calibration.</p>
+            <h3>🧭 Choose SCARA Eye-in-Hand if:</h3>
+            <p>Your wrist can translate and turn about Z but cannot tilt. Import camera intrinsics or enter them manually. Use the height of the board origin in the robot base frame; zero is a reference until measured.</p>
         </div>
     </div>
 

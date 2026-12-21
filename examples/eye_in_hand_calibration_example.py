@@ -15,7 +15,6 @@ Camera is mounted on the robot end-effector.
 import os
 import cv2
 import sys
-import numpy as np
 import json
 
 # Add project root to path
@@ -24,6 +23,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from core.eye_in_hand_calibration import EyeInHandCalibrator
 from core.intrinsic_calibration import IntrinsicCalibrator
 from core.calibration_patterns import load_pattern_from_json
+from core.utils import end2base_from_json
 
 
 def main():
@@ -64,7 +64,7 @@ def main():
             if os.path.exists(json_path):
                 with open(json_path, 'r') as f:
                     pose_data = json.load(f)
-                end2base_matrix = np.array(pose_data['end2base'])
+                end2base_matrix = end2base_from_json(pose_data)
                 end2base_matrices.append(end2base_matrix)
             else:
                 print(f"Warning: No pose file found for {img_file}")

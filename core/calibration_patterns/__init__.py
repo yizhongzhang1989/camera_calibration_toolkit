@@ -29,6 +29,7 @@ from .manager import CalibrationPatternManager, get_pattern_manager
 from .standard_chessboard import StandardChessboard
 from .charuco_board import CharucoBoard
 from .grid_board import GridBoard
+from .halcon_board import HalconBoard
 
 def get_pattern_type_configurations():
     """Get pattern type configurations for the web API (backward compatibility).
@@ -60,6 +61,7 @@ __all__ = [
     'StandardChessboard',
     'CharucoBoard',
     'GridBoard',
+    'HalconBoard',
     'CalibrationPatternManager', 
     'get_pattern_manager',
     'get_pattern_type_configurations',

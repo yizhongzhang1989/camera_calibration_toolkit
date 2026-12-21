@@ -11,6 +11,7 @@ camera intrinsic parameter calibration using different calibration patterns:
 3. Marker grid pattern (using image file paths)
 4. Custom ChArUco board with white first square
 5. AprilTag-style grid board with symmetric corners
+6. Halcon Board with a triangular orientation mark
 
 Each example shows a clean, simple workflow focused on the essential
 calibration steps without extra complexity.
@@ -28,6 +29,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from core.intrinsic_calibration import IntrinsicCalibrator
 from core.calibration_patterns import load_pattern_from_json
+from core.scara_dataset import HALCON_INTRINSIC_DIR, calibrate_intrinsics
 
 
 def test_chessboard_calibration():
@@ -299,6 +301,17 @@ def test_apriltag_gridboard_calibration():
         raise ValueError(f"AprilTag grid board calibration RMS error too high: {result['rms_error']:.4f} (expected < 1.0)")
 
 
+def test_halcon_calibration():
+    """Estimate intrinsics from the six full, oriented circle-grid observations."""
+    camera = calibrate_intrinsics(os.path.join("sample_data", HALCON_INTRINSIC_DIR))
+    if camera.rms_error >= 0.5:
+        raise ValueError(f"Halcon Board RMS too high: {camera.rms_error:.4f} pixels")
+    report = camera.generate_calibration_report("data/results/intrinsic_calibration_example_halcon")
+    if not report:
+        raise RuntimeError("Halcon Board report failed")
+    print(f"Halcon Board RMS: {camera.rms_error:.4f} pixels; report: {report['html_report']}")
+
+
 def main():
     """Main function with proper error handling."""
     print("Intrinsic Camera Calibration Example")
@@ -307,7 +320,7 @@ def main():
     print()
     
     success_count = 0
-    total_tests = 5
+    total_tests = 6
     
     try:
         test_chessboard_calibration()
@@ -344,6 +357,12 @@ def main():
     except Exception as e:
         print(f"❌ AprilTag grid board calibration failed: {e}\n")
     
+    try:
+        test_halcon_calibration()
+        success_count += 1
+    except Exception as e:
+        print(f"Halcon Board calibration failed: {e}")
+
     print(f"📊 Results: {success_count}/{total_tests} calibrations successful")
     
     if success_count == total_tests:

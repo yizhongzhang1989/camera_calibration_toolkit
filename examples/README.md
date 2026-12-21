@@ -7,9 +7,9 @@ This directory contains example scripts demonstrating how to use the Camera Cali
 ### Core Calibration Examples
 
 1. **`intrinsic_calibration_example.py`** - Single camera intrinsic parameter calibration
-   - Demonstrates three pattern types: Chessboard, ChArUco, GridBoard
+   - Demonstrates standard chessboard, ChArUco, marker grid and Halcon Board calibration
    - Shows both image_paths and direct image loading approaches
-   - Includes RMS error validation (0.5 pixel threshold)
+   - Checks the RMS error against the threshold for each dataset
    - Automatic pattern detection and result visualization
 
 2. **`eye_in_hand_calibration_example.py`** - Robot-mounted camera calibration
@@ -21,10 +21,17 @@ This directory contains example scripts demonstrating how to use the Camera Cali
    - Hand-eye calibration for stationary cameras observing robot motion
    - Shows transformation between camera and robot base coordinates
 
+4. **`scara_eye_in_hand_calibration_example.py`** - Four-axis wrist camera calibration
+   - Fits the six recorded Halcon Board intrinsic images, then the six SCARA image/TCP pairs.
+   - Writes `intrinsic/` and `handeye/` reports under `data/results/scara_eye_in_hand_example/`.
+   - Use `--board-z` for the signed board center height in metres (default reference: 0).
+     Use `--synthetic` to run the separate rendered marker-grid example.
+   - [Input formats and custom dataset arguments](../docs/scara_eye_in_hand.md)
+
 ### Utility Examples
 
-4. **`generate_chessboard_images.py`** - Synthetic calibration pattern generation
-   - Creates chessboard patterns with various configurations
+5. **`generate_chessboard_images.py`** - Synthetic calibration pattern generation
+   - Creates chessboard, ChArUco, marker grid and keyed Halcon Board patterns
    - Generates pattern images and JSON configuration files
    - Useful for testing and validation purposes
 
@@ -45,9 +52,9 @@ All example files in this directory are automatically validated through:
    python test_runner.py --examples
    ```
 
-3. **Quick Test Suite**
+3. **Full Test Suite**
    ```bash
-   python test_runner.py --quick
+   python test_runner.py --all
    ```
 
 ### Test Criteria
@@ -162,6 +169,8 @@ Examples should use the provided sample data:
 sample_dir = os.path.join("sample_data", "eye_in_hand_test_data")
 charuco_dir = os.path.join("sample_data", "intrinsic_calib_charuco_test_images")
 grid_dir = os.path.join("sample_data", "intrinsic_calib_grid_test_images")
+halcon_dir = os.path.join("sample_data", "intrinsic_calib_halcon_test_images")
+scara_dir = os.path.join("sample_data", "scara_eye_in_hand_test_data")
 
 # Always check if sample data exists
 if not os.path.exists(sample_dir):
@@ -193,9 +202,9 @@ os.makedirs(pattern_debug_dir, exist_ok=True)
 
 #### Use Modern API Design
 ```python
-# ✅ Good - Modern boolean API
-success = calibrator.calibrate(verbose=True)
-if success:
+# The calibration result is a dictionary on success.
+result = calibrator.calibrate(verbose=True)
+if result is not None:
     rms_error = calibrator.get_rms_error()
     camera_matrix = calibrator.get_camera_matrix()
 
@@ -224,7 +233,7 @@ python examples/your_new_example.py
 python test_runner.py --examples
 
 # Run full test suite
-python test_runner.py --quick
+python test_runner.py --all
 ```
 
 ### 8. Common Patterns to Follow

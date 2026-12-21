@@ -14,8 +14,15 @@ class BaseCalibration {
         this.calibrationResults = null;
         this.currentView = 'images';
         
+        this.inputVersion = 0;
         this.initializeModal();
         this.initializeChessboard();
+        // After upload handlers copy the files into FormData, allow reselecting the same files.
+        document.addEventListener('change', event => {
+            if (event.target.matches('#image-files, #paired-files, #pose-files')) event.target.value = '';
+        });
+        document.querySelector('.btn-apply-config')?.addEventListener('click', () => this.invalidateResults());
+        document.getElementById('image-comparison-table')?.addEventListener('change', () => this.invalidateResults());
     }
     
     // ========================================
@@ -117,6 +124,7 @@ class BaseCalibration {
             // Backend returns all images (existing + new), so just replace the array
             const allImages = result.files || [];
             this.uploadedImages = allImages;
+            this.invalidateResults();
             
             console.log('✅ Upload successful, total images:', allImages.length);
             this.showStatus(result.message, 'success');
@@ -143,13 +151,45 @@ class BaseCalibration {
     // Image Management
     // ========================================
     
-    removeImage(index) {
-        this.uploadedImages.splice(index, 1);
-        this.updateUI();
-        this.displayUploadedImages();
-        this.onImagesChanged(); // Hook for subclasses
+    invalidateResults() {
+        this.calibrationResults = null;
+        this.inputVersion++;
+        for (const id of ['calibration-metrics', 'progress-info', 'download-btn']) {
+            const element = document.getElementById(id);
+            if (element) element.style.display = 'none';
+        }
+        const link = document.getElementById('report-link');
+        if (link) {
+            link.hidden = true;
+            link.removeAttribute('href');
+        }
+        for (const cell of document.querySelectorAll('#image-comparison-body td[id]')) {
+            cell.replaceChildren();
+        }
     }
-    
+
+    async removeImage(index) {
+        const image = this.uploadedImages[index];
+        if (!image) return;
+        try {
+            const response = await fetch('/api/remove_image', {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json'},
+                body: JSON.stringify({session_id: this.sessionId, name: image.name})
+            });
+            const result = await response.json();
+            if (!response.ok) throw Error(result.error || 'Image removal failed');
+            this.uploadedImages = result.images;
+            if (this.uploadedPoses) this.uploadedPoses = result.poses;
+            this.invalidateResults();
+            this.updateUI();
+            this.displayUploadedImages();
+            this.onImagesChanged();
+        } catch (error) {
+            this.showStatus(error.message, 'error');
+        }
+    }
+
     async clearAllImages() {
         if (this.uploadedImages.length === 0) return;
         
@@ -159,7 +199,9 @@ class BaseCalibration {
         
         try {
             // Clear from backend session
-            await fetch(`/api/clear_session/${this.sessionId}`, { method: 'POST' });
+            const response = await fetch(`/api/clear_session/${this.sessionId}`, { method: 'POST' });
+            if (!response.ok) throw Error((await response.json()).error);
+            this.invalidateResults();
             
             // Reset local data
             this.uploadedImages = [];
@@ -183,6 +225,7 @@ class BaseCalibration {
     }
     
     resetUIAfterClear() {
+        document.getElementById('image-comparison-body')?.replaceChildren();
         // Reset calibration metrics display
         const metricsElement = document.getElementById('calibration-metrics');
         if (metricsElement) {
@@ -232,8 +275,11 @@ class BaseCalibration {
         if (!this.calibrationResults) return;
         
         try {
-            const response = await fetch(`/api/export_results/${this.sessionId}`);
+            const run = this.calibrationResults.report_id;
+            const response = await fetch(`/api/export_results/${this.sessionId}?report_id=${encodeURIComponent(run)}`);
+            if (!response.ok) throw Error((await response.json()).error || 'No current calibration');
             const blob = await response.blob();
+            if (this.calibrationResults?.report_id !== run) return;
             
             const url = window.URL.createObjectURL(blob);
             const a = document.createElement('a');
@@ -260,6 +306,7 @@ class BaseCalibration {
         
         // Update table display
         if (this.uploadedImages.length === 0) {
+            tableBody?.replaceChildren();
             if (placeholder) placeholder.style.display = 'block';
             if (comparisonTable) comparisonTable.style.display = 'none';
             return;
@@ -268,8 +315,10 @@ class BaseCalibration {
         if (placeholder) placeholder.style.display = 'none';
         if (comparisonTable) comparisonTable.style.display = 'table';
         
-        // Clear and populate table
+        // Preserve exclusions when appending or removing other files.
         if (tableBody) {
+            const excluded = new Set(Array.from(tableBody.querySelectorAll('.image-checkbox:not(:checked)'),
+                box => box.closest('tr').querySelector('.image-name').textContent));
             tableBody.innerHTML = '';
             
             // Add select all row
@@ -278,10 +327,12 @@ class BaseCalibration {
             // Add image rows
             this.uploadedImages.forEach((file, index) => {
                 this.addImageRow(tableBody, file, index);
+                if (excluded.has(file.name)) document.getElementById(`image-${index}`).checked = false;
             });
             
             // Set up event listeners
             this.setupImageTableEventListeners();
+            this.updateSelectAllState();
         }
     }
     
@@ -358,12 +409,12 @@ class BaseCalibration {
         // Add select all functionality
         const selectAllCheckbox = document.getElementById('select-all-checkbox');
         if (selectAllCheckbox) {
-            selectAllCheckbox.addEventListener('change', (e) => {
+            selectAllCheckbox.onchange = (e) => {
                 const imageCheckboxes = document.querySelectorAll('.image-checkbox');
                 imageCheckboxes.forEach(checkbox => {
                     checkbox.checked = e.target.checked;
                 });
-            });
+            };
         }
         
         // Add individual checkbox listeners

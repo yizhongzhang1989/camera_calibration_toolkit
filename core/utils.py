@@ -173,6 +173,25 @@ def xyz_rpy_to_matrix(xyz_rpy):
     return matrix
 
 
+def end2base_from_json(data):
+    """Read a measured end pose (metres, radians); an explicit matrix takes precedence."""
+    if not isinstance(data, dict):
+        raise ValueError("Expected a robot pose object")
+    if "end2base" in data:
+        matrix = np.asarray(data["end2base"], dtype=np.float64)
+        if matrix.shape != (4, 4) or not np.isfinite(matrix).all():
+            raise ValueError("end2base must be a finite 4x4 matrix")
+        return matrix
+
+    pose = data.get("end_xyzrpy")
+    if not isinstance(pose, dict):
+        raise ValueError("Expected end2base or end_xyzrpy")
+    values = [pose.get(k) for k in ("x", "y", "z", "rx", "ry", "rz")]
+    if not all(type(v) in (int, float) and np.isfinite(v) for v in values):
+        raise ValueError("end_xyzrpy needs finite x, y, z, rx, ry and rz")
+    return xyz_rpy_to_matrix(values)
+
+
 def inverse_transform_matrix(T):
     """
     Calculate the inverse of a 4x4 transformation matrix.

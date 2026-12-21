@@ -6,6 +6,18 @@
 
 console.log('🎨 ChessboardConfig v2.0.1 loaded with horizontal layout support');
 class ChessboardConfig {
+    static halconParameters(parameters) {
+        const {pitch, diameter, ...params} = parameters;
+        params.spacing ??= pitch ?? 0.015;
+        if (diameter !== undefined) {
+            if ('diameter_ratio' in params) throw Error('Specify diameter_ratio or diameter, not both.');
+            params.diameter_ratio = diameter / params.spacing;
+        } else if (!('diameter_ratio' in params)) {
+            params.diameter_ratio = 0.5;
+        }
+        return params;
+    }
+
     constructor(options = {}) {
         console.log('ChessboardConfig constructor called with options:', options);
         
@@ -294,6 +306,9 @@ class ChessboardConfig {
     }
     
     initializeEventListeners() {
+        // The schema-driven modal owns selection, rendering and Apply. Binding
+        // the legacy change handler too would overwrite its form and point IDs.
+        if (window.patternSelectionModal) return;
         console.log('Initializing event listeners...');
         
         // Pattern type selection change
@@ -579,6 +594,11 @@ class ChessboardConfig {
             const saved = sessionStorage.getItem('chessboard_pattern_json');
             if (saved) {
                 this.patternConfigJSON = JSON.parse(saved);
+                if (this.patternConfigJSON.pattern_id === 'halcon_board') {
+                    const conf = this.patternConfigJSON;
+                    conf.name = this.patternConfigurations.halcon_board.name;
+                    conf.parameters = ChessboardConfig.halconParameters(conf.parameters);
+                }
                 console.log('✅ Loaded pattern JSON from session:', this.patternConfigJSON);
                 return;
             }
@@ -767,7 +787,7 @@ class ChessboardConfig {
                         
                         // Format value based on parameter type
                         if (paramConfig.type === 'float' && typeof value === 'number') {
-                            displayValue = value.toFixed(3);
+                            displayValue = patternJSON.pattern_id === 'halcon_board' ? String(value) : value.toFixed(3);
                             // Add unit if it's a size parameter
                             if (paramName.includes('size')) {
                                 displayValue += ' m';
@@ -891,7 +911,7 @@ class ChessboardConfig {
                     // Format value based on parameter type
                     let displayValue = value;
                     if (paramConfig.type === 'float' && typeof value === 'number') {
-                        displayValue = value.toFixed(3);
+                        displayValue = patternJSON.pattern_id === 'halcon_board' ? String(value) : value.toFixed(3);
                         // Add unit if it's a size parameter
                         if (paramName.includes('size')) {
                             displayValue += ' m';

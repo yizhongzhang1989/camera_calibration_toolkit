@@ -42,6 +42,7 @@ sys.path.append(os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(
 from core.eye_in_hand_calibration import EyeInHandCalibrator
 from core.intrinsic_calibration import IntrinsicCalibrator
 from core.calibration_patterns import load_pattern_from_json
+from core.utils import end2base_from_json
 
 
 class TestEyeInHandCalibration(unittest.TestCase):
@@ -198,26 +199,8 @@ class TestEyeInHandCalibration(unittest.TestCase):
                 with open(pose_path, 'r') as f:
                     pose_data = json.load(f)
                 
-                # Extract end2base matrix
-                if 'end2base' in pose_data:
-                    end2base_matrix = np.array(pose_data['end2base'], dtype=np.float64)
-                elif 'end_xyzrpy' in pose_data:
-                    # Convert from xyz-rpy format if needed
-                    from core.utils import xyz_rpy_to_matrix
-                    pose_xyzrpy = pose_data['end_xyzrpy']
-                    end2base_matrix = xyz_rpy_to_matrix(
-                        pose_xyzrpy['x'], pose_xyzrpy['y'], pose_xyzrpy['z'],
-                        pose_xyzrpy['rx'], pose_xyzrpy['ry'], pose_xyzrpy['rz']
-                    )
-                else:
-                    print(f"⚠️ Warning: Invalid pose format in {pose_file}")
-                    continue
-                
-                # Validate matrix format
-                if end2base_matrix.shape != (4, 4):
-                    print(f"⚠️ Warning: Invalid transformation matrix shape in {pose_file}")
-                    continue
-                
+                end2base_matrix = end2base_from_json(pose_data)
+
                 # Add to lists
                 images.append(image)
                 end2base_matrices.append(end2base_matrix)

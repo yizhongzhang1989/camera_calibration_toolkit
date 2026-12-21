@@ -192,6 +192,9 @@ class TestPatternSerialization(unittest.TestCase):
     def test_serialization_roundtrip_all_patterns(self):
         """Test serialization roundtrip for all pattern types."""
         test_patterns = [
+            ('halcon_board', {
+                'width': 8, 'height': 5, 'spacing': 0.02, 'diameter_ratio': 0.4
+            }),
             ('standard_chessboard', {
                 'width': 7, 'height': 5, 'square_size': 0.03
             }),
@@ -219,6 +222,11 @@ class TestPatternSerialization(unittest.TestCase):
                 self.assertEqual(restored_pattern.name, original_pattern.name)
                 self.assertEqual(restored_pattern.is_planar, original_pattern.is_planar)
                 
+                if pattern_id == 'halcon_board':
+                    self.assertEqual(restored_pattern.get_pattern_size(), (8, 5))
+                    self.assertEqual(restored_pattern.to_json()['parameters'], params)
+                    self.assertAlmostEqual(restored_pattern.diameter, 0.008)
+
                 # Verify parameter-specific properties
                 if pattern_id in ['standard_chessboard', 'charuco_board']:
                     self.assertEqual(restored_pattern.width, original_pattern.width)

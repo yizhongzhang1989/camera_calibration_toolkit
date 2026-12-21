@@ -756,6 +756,7 @@ class TestIntrinsicCalibrationPatternTypes(unittest.TestCase):
         cls.chessboard_dir = os.path.join(project_root, "sample_data", "eye_in_hand_test_data")
         cls.charuco_dir = os.path.join(project_root, "sample_data", "intrinsic_calib_charuco_test_images")
         cls.gridboard_dir = os.path.join(project_root, "sample_data", "intrinsic_calib_grid_test_images")
+        cls.halcon_dir = os.path.join(project_root, "sample_data", "intrinsic_calib_halcon_test_images")
         
         # Check which test data sets are available
         cls.has_chessboard_data = (
@@ -916,7 +917,8 @@ class TestIntrinsicCalibrationPatternTypes(unittest.TestCase):
         pattern_tests = [
             ('standard_chessboard', self.has_chessboard_data, self.chessboard_dir, 0.5),
             ('charuco_board', self.has_charuco_data, self.charuco_dir, 0.5),
-            ('grid_board', self.has_gridboard_data, self.gridboard_dir, 1.5)
+            ('grid_board', self.has_gridboard_data, self.gridboard_dir, 1.5),
+            ('halcon_board', True, self.halcon_dir, 0.5)
         ]
         
         for pattern_name, has_data, data_dir, threshold in pattern_tests:
@@ -950,6 +952,7 @@ class TestIntrinsicCalibrationPatternTypes(unittest.TestCase):
             except Exception as e:
                 print(f"Warning: {pattern_name} calibration failed: {e}")
         
+        self.assertIn("halcon_board", results)
         # Verify we tested at least one pattern
         self.assertGreater(len(results), 0, "At least one pattern type should be testable")
         

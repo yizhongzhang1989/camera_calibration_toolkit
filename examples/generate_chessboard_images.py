@@ -3,10 +3,11 @@
 Calibration Pattern Image Generator
 ===================================
 
-This script generates specific calibration pattern images (chessboards, ChArUco, Grid Boards)
+This script generates specific calibration pattern images (chessboards, ChArUco, Grid Boards, Halcon Board)
 for printing and calibration purposes. Images are saved to data/results/chessboard_images/
 
 Generated Patterns:
+- Halcon Board 7×7 (15 mm spacing, 0.5 diameter ratio)
 - Standard chessboard 11×8 (default settings)
 - Standard chessboard 9×6 (200px squares, 200px border)
 - ChArUco 8×6 (DICT_4X4_100, 20mm squares, 15mm markers) - black first & white first
@@ -69,6 +70,17 @@ def generate_patterns():
     
     # Define the specific patterns to generate
     patterns = [
+        {
+            'name': 'halcon_board_7x7',
+            'description': 'Halcon Board with upper-left orientation triangle',
+            'generate_params': {'pixel_per_square': 100},
+            'pattern_config': {
+                'pattern_id': 'halcon_board',
+                'parameters': {
+                    'width': 7, 'height': 7, 'spacing': 0.015, 'diameter_ratio': 0.5
+                }
+            }
+        },
         {
             'name': 'chessboard_11x8_default',
             'description': 'Standard 11×8 chessboard with default settings',
@@ -414,7 +426,12 @@ def generate_patterns():
                 f.write(f"Description: {config['description']}\n")
                 f.write(f"Type: {pattern_id.replace('_', ' ').title()}\n")
                 
-                if pattern_id == 'grid_board':
+                if pattern_id == 'halcon_board':
+                    f.write(f"Grid Size: {pattern.width}×{pattern.height} circles\n")
+                    f.write(f"Center spacing: {pattern.spacing * 1000:g} mm\n")
+                    f.write(f"Diameter ratio: {pattern.diameter_ratio:g}\n")
+                    f.write(f"Circle diameter: {pattern.diameter * 1000:g} mm\n")
+                elif pattern_id == 'grid_board':
                     f.write(f"Grid Size: {pattern_params['width']}×{pattern_params['height']} markers\n")
                     f.write(f"Marker Size: {pattern_params['marker_size']*1000:.1f}mm\n")
                     f.write(f"Marker Spacing: {pattern_params['marker_spacing']*1000:.1f}mm\n")
@@ -441,7 +458,8 @@ def generate_patterns():
                 params = config['generate_params']
                 pixel_per_square = params.get('pixel_per_square', 100)
                 border_pixels = params.get('border_pixels', 0)
-                f.write(f"Pixel per square: {pixel_per_square}px\n")
+                unit = "spacing" if pattern_id == "halcon_board" else "square"
+                f.write(f"Pixels per {unit}: {pixel_per_square}px\n")
                 f.write(f"Border pixels: {border_pixels}px\n")
                 
                 f.write(f"\nGenerated: {start_time.strftime('%Y-%m-%d %H:%M:%S')}\n")

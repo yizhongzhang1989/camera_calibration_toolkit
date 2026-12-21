@@ -1,22 +1,24 @@
+{% set scara = calibration_type == 'scara_eye_in_hand' %}
+{% set title = 'SCARA Eye-in-Hand' if scara else 'Eye-in-Hand' %}
 <!DOCTYPE html>
 <html lang="en">
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Eye-in-Hand Calibration - Camera Calibration Toolkit</title>
+    <title>{{ title }} Calibration - Camera Calibration Toolkit</title>
     <!-- Bootstrap CSS -->
-      <script src="{{ url_for('static', filename='js/pattern-modal.js') }}?v=20250820"></script> <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-1BmE4kWBq78iYhFldvKuhfTAU6auU8tT94WrHftjDbrCEXSU1oBoqyl2QvZ6jIW3" crossorigin="anonymous">
+    <link href="https://cdn.jsdelivr.net/npm/bootstrap@5.1.3/dist/css/bootstrap.min.css" rel="stylesheet" integrity="sha384-1BmE4kWBq78iYhFldvKuhfTAU6auU8tT94WrHftjDbrCEXSU1oBoqyl2QvZ6jIW3" crossorigin="anonymous">
     <!-- Bootstrap Icons -->
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.7.2/font/bootstrap-icons.css">
     <link rel="stylesheet" href="{{ url_for('static', filename='css/style.css') }}">
 </head>
-<body>
+<body data-calibration-type="{{ calibration_type }}">
     <div class="app-container">
         <!-- Header -->
         <div class="header">
-            <h1>🤖 Eye-in-Hand Calibration</h1>
+            <h1>🤖 {{ title }} Calibration</h1>
             <div class="breadcrumb">
-                <a href="/">Home</a> > Eye-in-Hand Calibration
+                <a href="/">Home</a> > {{ title }} Calibration
             </div>
         </div>
 
@@ -40,34 +42,48 @@
                     <div class="form-group">
                         <label>Camera Matrix Source:</label>
                         <select id="camera-matrix-source">
-                            <option value="intrinsic">Use Intrinsic Calibration Results</option>
+                            {% if not scara %}<option value="intrinsic">Estimate from Selected Images</option>{% endif %}
+                            <option value="file">Import Intrinsic Calibration JSON</option>
                             <option value="manual">Enter Manual Values</option>
                         </select>
                         <small>Choose how to obtain camera intrinsic parameters</small>
                     </div>
                     
+                    <div id="camera-file-section" class="form-group" {% if not scara %}hidden{% endif %}>
+                        <label for="camera-file">Intrinsic calibration JSON</label>
+                        <input type="file" id="camera-file" accept=".json,application/json">
+                        <small>Choose calibration_data.json from an intrinsic report, at the same image resolution.</small>
+                    </div>
                     <div id="manual-camera-section" style="display: none;">
                         <div class="form-group">
                             <label>Focal Length X (fx):</label>
-                            <input type="number" id="fx" value="800" step="0.1">
+                            <input type="number" id="fx" value="{{ '' if scara else 800 }}" step="0.1">
                         </div>
                         <div class="form-group">
                             <label>Focal Length Y (fy):</label>
-                            <input type="number" id="fy" value="800" step="0.1">
+                            <input type="number" id="fy" value="{{ '' if scara else 800 }}" step="0.1">
                         </div>
                         <div class="form-group">
                             <label>Principal Point X (cx):</label>
-                            <input type="number" id="cx" value="320" step="0.1">
+                            <input type="number" id="cx" value="{{ '' if scara else 320 }}" step="0.1">
                         </div>
                         <div class="form-group">
                             <label>Principal Point Y (cy):</label>
-                            <input type="number" id="cy" value="240" step="0.1">
+                            <input type="number" id="cy" value="{{ '' if scara else 240 }}" step="0.1">
                         </div>
                         <div class="form-group">
                             <label>Distortion Coefficients (k1,k2,p1,p2,k3):</label>
                             <input type="text" id="distortion-coeffs" value="0,0,0,0,0" placeholder="k1,k2,p1,p2,k3">
                         </div>
                     </div>
+                    {% if scara %}
+                    <div class="form-group">
+                        <label for="board-z">Board Z in robot base (m)</label>
+                        <input type="number" id="board-z" name="board_z" value="0" step="any" required>
+                        <small>Signed height of the board origin. Leave 0 for a relative height reference. Use metres for robot poses and board dimensions.</small>
+                    </div>
+                    <p>Keep the board fixed. Capture at least three poses with varying yaw and independent XY translations.</p>
+                    {% endif %}
                 </div>
 
                 <div class="panel-section">
@@ -99,7 +115,7 @@
                             <ul style="margin: 0.5rem 0; padding-left: 1.5rem; font-size: 0.85em;">
                                 <li>Each image file must have a corresponding JSON file with the same base name</li>
                                 <li>Example: <code>pose1.jpg</code> pairs with <code>pose1.json</code></li>
-                                <li>JSON files must contain the <code>"end2base"</code> transformation matrix</li>
+                                <li>Use <code>end2base</code> (4×4 matrix) or <code>end_xyzrpy</code> (x, y, z, rx, ry, rz; metres and radians)</li>
                             </ul>
                         </div>
                     </div>
@@ -148,8 +164,9 @@
                 </div>
 
                 <div class="panel-section">
-                    <h3>🚀 Eye-in-Hand Calibration</h3>
+                    <h3>🚀 {{ title }} Calibration</h3>
                     
+                    {% if not scara %}
                     <div class="form-group">
                         <label>Calibration Method:</label>
                         <select id="handeye-method">
@@ -162,10 +179,11 @@
                         <small>Choose hand-eye calibration algorithm</small>
                     </div>
                     
-                    <button id="calibrate-btn" class="primary-btn" disabled>Start Eye-in-Hand Calibration</button>
+                    {% endif %}
+                    <button id="calibrate-btn" class="primary-btn" disabled>Start {{ title }} Calibration</button>
                     
                     <div id="calibration-status" class="status-display">
-                        <p>Ready to start eye-in-hand calibration</p>
+                        <p>Ready to start {{ title }} calibration</p>
                     </div>
                 </div>
 
@@ -174,8 +192,13 @@
                     <div id="calibration-metrics" class="metrics-display" style="display: none;">
                         <div class="metrics-grid">
                             <div class="metric-card">
-                                <h5>Hand-Eye Transform</h5>
+                                <h5>Camera → End</h5>
                                 <div id="handeye-transform-display"></div>
+                            </div>
+                            <div class="metric-card">
+                                <h5>Target → Base</h5>
+                                <div id="target-transform-display"></div>
+                                {% if scara %}<small id="board-z-display"></small>{% endif %}
                             </div>
                             <div class="metric-card">
                                 <h5>Rotation Matrix</h5>
@@ -195,6 +218,7 @@
 
                 <div class="panel-section">
                     <h3>📥 Download Results</h3>
+                    <a id="report-link" target="_blank" rel="noopener" hidden>Open Calibration Report ↗</a>
                     <button id="download-btn" class="primary-btn" style="display: none;">
                         📥 Download Results ZIP
                     </button>

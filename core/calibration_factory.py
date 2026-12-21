@@ -9,6 +9,7 @@ creating various calibration types.
 The factory supports current and future calibration types:
 - intrinsic: Single camera intrinsic parameter calibration
 - eye_in_hand: Eye-in-hand (robot-mounted camera) calibration
+- scara_eye_in_hand: Yaw-only wrist camera with a board-height reference
 - stereo: Stereo camera calibration (future)
 - hand_eye: Hand-eye calibration (future)
 - multi_camera: Multi-camera network calibration (future)
@@ -17,6 +18,7 @@ The factory supports current and future calibration types:
 from typing import Dict, Any, Optional
 from .intrinsic_calibration import IntrinsicCalibrator
 from .eye_in_hand_calibration import EyeInHandCalibrator
+from .scara_eye_in_hand_calibration import ScaraEyeInHandCalibrator
 from .eye_to_hand_calibration import EyeToHandCalibrator
 
 
@@ -32,6 +34,7 @@ class CalibrationFactory:
     _calibrator_registry = {
         'intrinsic': IntrinsicCalibrator,
         'eye_in_hand': EyeInHandCalibrator,
+        'scara_eye_in_hand': ScaraEyeInHandCalibrator,
         'eye_to_hand': EyeToHandCalibrator,
         # Future calibration types will be added here:
         # 'stereo': StereoCalibrator,
@@ -48,6 +51,7 @@ class CalibrationFactory:
             calibration_type: Type of calibrator to create
                 - 'intrinsic': Single camera intrinsic calibration
                 - 'eye_in_hand': Eye-in-hand robot camera calibration
+                - 'scara_eye_in_hand': SCARA eye-in-hand calibration (board_z in metres)
             **kwargs: Arguments passed to the calibrator constructor
             
         Returns:
@@ -68,7 +72,7 @@ class CalibrationFactory:
             calibrator = CalibrationFactory.create_calibrator(
                 'eye_in_hand',
                 image_paths=image_paths,
-                robot_poses=poses,
+                end2base_matrices=poses,
                 camera_matrix=K,
                 distortion_coefficients=D,
                 calibration_pattern=pattern

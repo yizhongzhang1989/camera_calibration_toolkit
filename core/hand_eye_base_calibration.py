@@ -29,7 +29,7 @@ from abc import ABC, abstractmethod
 from scipy.optimize import minimize
 from .base_calibrator import BaseCalibrator
 from .calibration_patterns import CalibrationPattern
-from .utils import xyz_rpy_to_matrix
+from .utils import end2base_from_json, xyz_rpy_to_matrix
 
 
 class HandEyeBaseCalibrator(BaseCalibrator):
@@ -458,7 +458,7 @@ class HandEyeBaseCalibrator(BaseCalibrator):
         For each image file, this method will:
         1. Load the image file
         2. Look for a JSON file with the same name (e.g., image.jpg -> image.json)
-        3. Extract the "end2base" matrix from the JSON file
+        3. Read the "end2base" matrix or "end_xyzrpy" pose from the JSON file
         
         Data is only valid if ALL images and corresponding JSON files are successfully read.
         
@@ -505,22 +505,8 @@ class HandEyeBaseCalibrator(BaseCalibrator):
                     with open(json_path, 'r') as f:
                         json_data = json.load(f)
                     
-                    # Extract end2base matrix
-                    if 'end2base' not in json_data:
-                        if verbose:
-                            print(f"Error: 'end2base' key not found in {json_path}")
-                        return False
-                    
-                    end2base = json_data['end2base']
-                    
-                    # Convert to numpy array and validate
-                    end2base_matrix = np.array(end2base, dtype=np.float64)
-                    
-                    if end2base_matrix.shape != (4, 4):
-                        if verbose:
-                            print(f"Error: end2base matrix in {json_path} is not 4x4, got shape {end2base_matrix.shape}")
-                        return False
-                    
+                    end2base_matrix = end2base_from_json(json_data)
+
                     # Validate that it looks like a proper transformation matrix
                     if not np.allclose(end2base_matrix[3, :], [0, 0, 0, 1], atol=1e-6):
                         if verbose:
@@ -601,7 +587,7 @@ class HandEyeBaseCalibrator(BaseCalibrator):
         """
         self.calibration_pattern = pattern
 
-    def detect_pattern_points(self, verbose: bool = False) -> bool:
+    def detect_pattern_points(self, verbose: bool = False, *, minimum=3) -> bool:
         """
         Detect calibration pattern points in all images using modern pattern system.
         
@@ -665,8 +651,8 @@ class HandEyeBaseCalibrator(BaseCalibrator):
                 if verbose:
                     print(f"Image {i}: ❌ No pattern detected")
         
-        if successful_detections < 3:
-            print(f"Insufficient detections: need at least 3, got {successful_detections}")
+        if successful_detections < minimum:
+            print(f"Insufficient detections: need at least {minimum}, got {successful_detections}")
             return False
         
         if verbose:
@@ -829,7 +815,7 @@ class HandEyeBaseCalibrator(BaseCalibrator):
             Pose calculation attempts solvePnP for each detected pattern and validates:
             - solvePnP success (ret == True)
             - No NaN or infinite values in rvec/tvec
-            - Non-zero pose magnitudes (filters out degenerate solutions)
+            - Non-zero translation (zero rotation is valid)
         """
         if verbose:
             print(f"📐 Calculating target-to-camera matrices for all detected patterns...")
@@ -855,9 +841,9 @@ class HandEyeBaseCalibrator(BaseCalibrator):
                     )
                     
                     if ret and rvec is not None and tvec is not None:
-                        # Check if pose is reasonable (not NaN or infinite)
+                        # A fronto-parallel target may have exactly zero rotation.
                         if (np.all(np.isfinite(rvec)) and np.all(np.isfinite(tvec)) and
-                            np.linalg.norm(rvec) > 1e-6 and np.linalg.norm(tvec) > 1e-6):
+                            np.linalg.norm(tvec) > 1e-6):
                             self.rvecs[i] = rvec
                             self.tvecs[i] = tvec
                             
