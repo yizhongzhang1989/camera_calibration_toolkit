@@ -2,6 +2,7 @@
 
 import json
 import os
+import runpy
 import subprocess
 import sys
 from pathlib import Path
@@ -43,9 +44,18 @@ def test_workflow_emits_expected_matrix(tmp_path, event, full_matrix, expected_c
     matrix = json.loads(value)
     assert set(matrix) == {"include"}
     rows = matrix["include"]
-    assert all(set(row) == {"os", "python-version", "arch"} for row in rows)
-    cases = {(row["os"], row["python-version"], row["arch"]) for row in rows}
-    assert len(rows) == len(cases) == expected_count
+    # A runner allocation can execute several versions, but each original
+    # OS/architecture/version combination must still run exactly once.
+    assert len(rows) == (6 if expected_count == 6 else 21)
+    mac_jobs = [row for row in rows if row["os"].startswith("macos-")]
+    assert len(mac_jobs) == 1
+    assert all(len(row["python-version"].splitlines()) == 1 for row in rows if row not in mac_jobs)
+    cases = [
+        (row["os"], version, row["arch"])
+        for row in rows
+        for version in row["python-version"].splitlines()
+    ]
+    assert len(cases) == len(set(cases)) == expected_count
 
     if expected_count == 6:
         expected = {
@@ -78,4 +88,34 @@ def test_workflow_emits_expected_matrix(tmp_path, event, full_matrix, expected_c
             )
             for version in ("3.12", "3.13", "3.14", "3.15")
         )
-    assert cases == expected
+    assert set(cases) == expected
+
+
+def test_grouped_checks_continue_after_failure(monkeypatch, capsys):
+    """A failed interpreter must not skip its siblings or turn the job green."""
+    root = Path(__file__).resolve().parents[2]
+    runner = runpy.run_path(str(root / ".github/run_checks.py"))
+    monkeypatch.setenv("CI_PYTHON_VERSIONS", "3.11\n3.12\n3.13")
+    monkeypatch.setenv("CI_ARCH", "arm64")
+    versions = {}
+    tested = []
+
+    def run(command, check):
+        assert check
+        if command[1:3] == ["-m", "venv"]:
+            versions[str(Path(command[-1]) / "bin/python")] = command[0]
+        elif command[1:] == ["test_runner.py", "--all"]:
+            tested.append(versions[command[0]])
+            if tested[-1] == "python3.12":
+                raise subprocess.CalledProcessError(1, command)
+
+    def check_output(command, text):
+        return versions[command[0]][6:] + ".1 arm64"
+
+    monkeypatch.setattr(subprocess, "run", run)
+    monkeypatch.setattr(subprocess, "check_output", check_output)
+    monkeypatch.chdir(root)
+    with pytest.raises(SystemExit, match="Failed Python versions: 3.12"):
+        runner["main"]()
+    assert tested == ["python3.11", "python3.12", "python3.13"]
+    assert "::error::Python 3.12" in capsys.readouterr().out
