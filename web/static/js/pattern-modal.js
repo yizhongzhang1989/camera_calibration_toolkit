@@ -462,8 +462,9 @@ class PatternSelectionModal {
             if (invalid) {
                 document.getElementById('pattern-preview-container').textContent = invalid.validationMessage;
                 document.getElementById('pattern-info-display').textContent = '';
-                document.getElementById('download-pattern-btn').disabled = true;
-                document.getElementById('download-json-btn').disabled = true;
+                for (const button of document.querySelectorAll('#download-pattern-btn, #download-json-btn')) {
+                    button.disabled = true;
+                }
                 return null;
             }
         }
@@ -1034,6 +1035,8 @@ class PatternSelectionModal {
 let patternModal = null;
 
 document.addEventListener('DOMContentLoaded', function() {
+    // An embedding dashboard can instantiate its own picker without the Bootstrap modal.
+    if (!document.getElementById('chessboard-config-modal')) return;
     patternModal = new PatternSelectionModal();
     patternModal.initialize();
     
